@@ -1002,6 +1002,8 @@ def network_quality(
 ):
     # No profile and no interface: exactly the original behaviour.
     if profile is None:
+        if interface is None:
+            return measure_ping(DEFAULT_PACKET_COUNT)
         return measure_ping(DEFAULT_PACKET_COUNT, interface=interface)
 
     try:
@@ -1016,7 +1018,12 @@ def network_quality(
             },
         )
 
-    return build_profile_result(selected, measure_ping(selected.packet_count, interface=interface))
+    ping_result = (
+        measure_ping(selected.packet_count)
+        if interface is None
+        else measure_ping(selected.packet_count, interface=interface)
+    )
+    return build_profile_result(selected, ping_result)
 
 
 # ============================================================
