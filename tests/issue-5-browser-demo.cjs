@@ -433,7 +433,8 @@ async function openScenario(browser, scenario, viewport = { width: 1440, height:
     });
     await managed.close();
 
-    console.log("Issue #79 browser scenario passed: retention expiry, selected-delete cancel/confirm, delete-all confirmation, refreshed history, and empty CSV-export state. Existing dashboard and AI scenarios also passed.");
+    console.log("All four Issue #5 browser scenarios passed, including both 390x844 mobile checks; AI explanation rendering passed. Screenshots saved in artifacts/; mock dashboard screenshot saved in screenshots/mock-anomaly-dashboard.png.");
+    console.log("Issue #79 browser scenario passed: retention expiry, selected-delete cancel/confirm, delete-all confirmation, refreshed history, and empty CSV-export state.");
   } finally {
     await browser.close();
   }
