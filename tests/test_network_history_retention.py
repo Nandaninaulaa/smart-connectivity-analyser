@@ -258,3 +258,43 @@ def test_scheduled_retention_cleanup_logs_database_failures(
 
     assert deleted_count == 0
     assert "scheduled network history retention cleanup failed" in caplog.text.lower()
+
+
+
+def test_history_reads_hide_expired_rows_while_bounded_cleanup_is_pending(client):
+    now = datetime.now(timezone.utc)
+    connection = main.get_connection()
+    try:
+        connection.execute(
+            "UPDATE network_history_settings SET retention_days = 30 WHERE id = 1"
+        )
+        rows = [
+            ((now - timedelta(days=60)).isoformat(),),
+            ((now - timedelta(days=5)).isoformat(),),
+            ("legacy-timestamp",),
+        ]
+        cursor = connection.executemany(
+            "INSERT INTO network_tests (timestamp) VALUES (?)",
+            rows,
+        )
+        connection.commit()
+        inserted_ids = [
+            row["id"]
+            for row in connection.execute(
+                "SELECT id FROM network_tests ORDER BY id"
+            ).fetchall()
+        ]
+    finally:
+        connection.close()
+
+    response = client.get("/api/network-history?range=all")
+    assert response.status_code == 200
+    returned_ids = [record["id"] for record in response.json()]
+    assert inserted_ids[0] not in returned_ids
+    assert returned_ids == inserted_ids[1:]
+
+    first_page = client.get("/api/network-history?range=all&limit=1")
+    assert first_page.status_code == 200
+    assert first_page.json()["pagination"]["total"] == 2
+    assert first_page.json()["pagination"]["has_more"] is True
+    assert [record["id"] for record in first_page.json()["data"]] == [inserted_ids[1]]
