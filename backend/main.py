@@ -1177,6 +1177,24 @@ def get_network_history(
         conditions = []
         parameters = []
 
+        # Retention applies to reads as well as physical cleanup. Background
+        # cleanup is deliberately bounded, so expired rows may remain in
+        # SQLite temporarily; never expose those rows in history or exports.
+        retention_row = connection.execute(
+            "SELECT retention_days FROM network_history_settings WHERE id = 1"
+        ).fetchone()
+        retention_days = (
+            retention_row["retention_days"] if retention_row is not None else None
+        )
+        if retention_days is not None:
+            retention_cutoff = to_canonical_utc(
+                (datetime.now(timezone.utc) - timedelta(days=int(retention_days))).isoformat()
+            )
+            conditions.append(
+                "(canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)"
+            )
+            parameters.append(retention_cutoff)
+
         # Stored timestamps are compared by their UTC instant, so records
         # in different formats and offsets filter correctly (issue #39).
         # Canonical UTC strings have a fixed width, so text comparison of
