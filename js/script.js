@@ -2038,12 +2038,19 @@ async function startNetworkTest() {
         if (outcome?.state !== "error") {
             const savedId = await saveNetworkTest(entry);
             const localHistoryIndex = sessionTests.indexOf(localHistoryItem);
-            if (savedId !== null && localHistoryIndex >= 0) {
-                sessionTests[localHistoryIndex] = normalizeHistoryItem({
-                    ...entry,
-                    id: savedId
-                });
-                renderHistoryRecords(sessionTests);
+            if (savedId !== null) {
+                if (localHistoryIndex >= 0) {
+                    sessionTests[localHistoryIndex] = normalizeHistoryItem({
+                        ...entry,
+                        id: savedId
+                    });
+                }
+
+                // Saving a record schedules bounded retention cleanup on the
+                // backend. Reload from the API so expired rows removed or
+                // hidden by the active retention policy cannot linger in the
+                // history UI or be included in the next CSV export.
+                await loadNetworkHistory();
             }
             await loadConnectivityForecast();
         }
