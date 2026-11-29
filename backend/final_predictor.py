@@ -28,6 +28,10 @@ Model refresh (issue #37):
   data version is checked again; an outdated candidate is discarded and
   training is retried on the latest data. If the data keeps changing,
   the previous model stays in use and is reported as stale.
+* That final check and the model swap run under ``history_write_lock``
+  (see ``history_lock.py``), which the record insert and delete
+  endpoints also hold while they write and commit. No record can be
+  committed between the check and the swap.
 """
 
 from __future__ import annotations
@@ -45,6 +49,7 @@ if __package__:
         constrain_connectivity_predictions,
         is_valid_measurement_row,
     )
+    from .history_lock import history_write_lock
     from .timestamps import canonical_sort_key, to_canonical_utc
 else:  # Support importing final_predictor directly from backend/.
     from model_config import (
@@ -52,6 +57,7 @@ else:  # Support importing final_predictor directly from backend/.
         constrain_connectivity_predictions,
         is_valid_measurement_row,
     )
+    from history_lock import history_write_lock
     from timestamps import canonical_sort_key, to_canonical_utc
 
 
@@ -216,11 +222,14 @@ class FinalConnectivityPredictor:
     def _refresh(self, data, version):
         """Retrain on ``data``. Caller must hold ``_refresh_lock``.
 
-        New records are saved without this lock, so the eligible data can
-        change while ``_fit()`` runs. Before publishing, the data is read
-        again: if its version no longer matches the one the candidate was
-        trained on, the candidate is discarded and training is retried on
-        the latest data, up to ``MAX_REFRESH_ATTEMPTS`` times.
+        Records can be saved while ``_fit()`` runs. Before publishing, the
+        data is read again under ``history_write_lock``: if its version no
+        longer matches the one the candidate was trained on, the
+        candidate is discarded and training is retried on the latest
+        data, up to ``MAX_REFRESH_ATTEMPTS`` times. Because record writes
+        hold the same lock, none can commit between that final check and
+        the swap, so a published model is never reported as fresh for
+        data that has already changed.
         """
 
         for _ in range(MAX_REFRESH_ATTEMPTS):
@@ -244,25 +253,29 @@ class FinalConnectivityPredictor:
                 )
                 return False
 
-            # Recheck the data immediately before publishing.
-            current = self._load_complete_data()
-            current_version = training_data_version(current)
+            # Check and publish while holding the history write lock.
+            # Inserts and deletes hold it around their write and commit,
+            # so none can commit between this check and the swap. (The
+            # lock is not held while training.)
+            with history_write_lock:
+                current = self._load_complete_data()
+                current_version = training_data_version(current)
 
-            if current_version == version:
-                # Swap in the new model only after it trained successfully
-                # on data that is still current.
-                self.model = model
-                self.record_count = len(data)
-                self.training_samples = samples
-                self.data_version = version
-                self.latest_data_version = version
-                self.last_refresh_error = None
-                self._failed_data_version = None
-                self.ready = True
-                self.message = (
-                    "HistGradientBoosting model trained successfully."
-                )
-                return True
+                if current_version == version:
+                    # Swap in the new model only after it trained
+                    # successfully on data that is still current.
+                    self.model = model
+                    self.record_count = len(data)
+                    self.training_samples = samples
+                    self.data_version = version
+                    self.latest_data_version = version
+                    self.last_refresh_error = None
+                    self._failed_data_version = None
+                    self.ready = True
+                    self.message = (
+                        "HistGradientBoosting model trained successfully."
+                    )
+                    return True
 
             # The candidate is outdated: discard it and retry on the
             # latest data.

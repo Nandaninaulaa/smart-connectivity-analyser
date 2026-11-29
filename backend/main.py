@@ -56,6 +56,7 @@ if str(AI_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(AI_BACKEND_DIR))
 
 from anomaly_explanation import build_anomaly_explanation
+from history_lock import history_write_lock
 
 try:
     import torch
@@ -901,7 +902,11 @@ def save_network_test(data: NetworkTest):
 
 
 
-    with history_database(HISTORY_SAVE_ERROR) as connection:
+    # Held around the write and commit so the prediction model is never
+    # published between a record's commit and its own data check (#37).
+    with history_write_lock, history_database(
+        HISTORY_SAVE_ERROR
+    ) as connection:
         cursor = connection.cursor()
         cursor.execute(
             """
@@ -1390,7 +1395,9 @@ def delete_network_history():
 
 
 
-    with history_database(HISTORY_DELETE_ERROR) as connection:
+    with history_write_lock, history_database(
+        HISTORY_DELETE_ERROR
+    ) as connection:
         connection.execute("DELETE FROM network_tests")
         connection.commit()
 

@@ -405,6 +405,192 @@ def test_initial_training_with_data_always_changing_is_not_ready(db):
 
 
 # ------------------------------------------------------------
+# Changes between the final data check and publication
+# ------------------------------------------------------------
+
+BLOCKED_WAIT = 0.4  # How long a write must stay blocked to count as blocked.
+
+
+def start_writer(action, events, predictor):
+    """Run ``action`` the way the record endpoints do: under the write lock."""
+
+    committed = threading.Event()
+
+    def run():
+        with fp.history_write_lock:
+            # What the model looked like at the moment this write committed.
+            events.append(predictor.data_version)
+            action()
+        committed.set()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, committed
+
+
+def spy_on_publish_check(predictor, on_check):
+    """Call ``on_check`` right after the final pre-publication data check.
+
+    The first ``training_data_version`` call after ``_fit`` returns is the
+    check made immediately before the model is published.
+    """
+
+    state = {"armed": False}
+    original = fp.training_data_version
+
+    def spy(data):
+        version = original(data)
+        if state["armed"]:
+            state["armed"] = False
+            on_check()
+        return version
+
+    FitCounter(predictor, during=lambda _call: state.update(armed=True))
+    return spy
+
+
+@pytest.mark.parametrize(
+    "change", ["insert", "delete"], ids=["record-inserted", "record-deleted"]
+)
+def test_record_committed_after_final_check_waits_for_publication(
+    db, trained, monkeypatch, change
+):
+    add_record(db)  # Make the model stale so a refresh runs.
+    events = []
+    writers = []
+    action = (lambda: add_record(db)) if change == "insert" else (
+        lambda: delete_newest(db, 2)
+    )
+
+    def attempt_write_now():
+        thread, committed = start_writer(action, events, trained)
+        writers.append((thread, committed))
+        # The write lock is held by the refresh, so the write cannot commit
+        # between the final check and publication.
+        assert committed.wait(BLOCKED_WAIT) is False
+
+    monkeypatch.setattr(fp, "training_data_version", spy_on_publish_check(
+        trained, attempt_write_now
+    ))
+    version_checked = fp.training_data_version(trained._load_complete_data())
+
+    assert trained.refresh_if_stale() is True
+
+    # The model was published for exactly the data that was checked...
+    assert len(writers) == 1
+    assert trained.record_count == 21
+    assert trained.data_version == version_checked
+    # ...and the write only committed afterwards, once the model was
+    # already published (it saw the new data_version, never the old one).
+    thread, committed = writers[0]
+    thread.join(timeout=30)
+    assert committed.is_set()
+    assert events == [trained.data_version]
+
+    # The next check sees the change and refreshes on it; the model is
+    # never left reported fresh for data that changed.
+    assert trained.check_staleness() is True
+    assert trained.status()["stale"] is True
+    assert trained.refresh_if_stale() is True
+    assert trained.data_version == database_version(trained)
+    assert trained.stale is False
+
+
+def test_publication_waits_for_a_write_that_is_committing(db, trained):
+    add_record(db)
+    committing = threading.Event()
+    release = threading.Event()
+    finished = []
+
+    def slow_write():
+        committing.set()
+        assert release.wait(30)
+        add_record(db)
+
+    def writer():
+        with fp.history_write_lock:
+            slow_write()
+
+    writer_thread = threading.Thread(target=writer, daemon=True)
+    # The write lock is taken before publication is reached.
+    counter = FitCounter(trained)
+    writer_thread.start()
+    assert committing.wait(30)
+
+    refresher = threading.Thread(
+        target=lambda: finished.append(trained.refresh_if_stale()), daemon=True
+    )
+    refresher.start()
+    time.sleep(BLOCKED_WAIT)
+    # Training finished, but publication waits for the in-flight write.
+    assert counter.calls == 1
+    assert finished == []
+
+    release.set()
+    writer_thread.join(timeout=30)
+    refresher.join(timeout=30)
+
+    # The candidate trained on 21 records is discarded because a record was
+    # committed first; the model published is for the data now in the DB.
+    assert finished == [True]
+    assert counter.calls == 2
+    assert trained.data_version == database_version(trained)
+    assert trained.record_count == 22
+    assert trained.stale is False
+
+
+def test_record_endpoints_hold_the_write_lock(client):
+    def blocked_request(call):
+        outcome = {}
+
+        def run():
+            outcome["status"] = call().status_code
+
+        thread = threading.Thread(target=run, daemon=True)
+        fp.history_write_lock.acquire()
+        try:
+            thread.start()
+            thread.join(BLOCKED_WAIT)
+            blocked = thread.is_alive()
+        finally:
+            fp.history_write_lock.release()
+        thread.join(timeout=30)
+        return blocked, outcome.get("status")
+
+    record = {
+        "download_mbps": 50.0,
+        "upload_mbps": 10.0,
+        "ping_ms": 20.0,
+        "jitter_ms": 2.0,
+        "packet_loss": 0.0,
+        "connectivity_score": 70.0,
+        "network_type": "wifi",
+    }
+
+    blocked, status = blocked_request(
+        lambda: client.post("/api/network-test", json=record)
+    )
+    assert blocked is True
+    assert status == 200
+
+    blocked, status = blocked_request(
+        lambda: client.delete("/api/network-history")
+    )
+    assert blocked is True
+    assert status == 200
+
+
+def test_lock_is_shared_across_import_styles():
+    import importlib
+
+    flat = importlib.import_module("history_lock")
+    packaged = importlib.import_module("backend.history_lock")
+
+    assert flat.history_write_lock is packaged.history_write_lock
+    assert main.history_write_lock is fp.history_write_lock
+
+
+# ------------------------------------------------------------
 # Failure handling and availability
 # ------------------------------------------------------------
 
