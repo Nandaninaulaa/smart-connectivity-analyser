@@ -79,6 +79,24 @@ const ANOMALY_METRIC_LABELS = Object.freeze({
     packet_loss: "Packet loss"
 });
 
+// Snapshot of the last completed measurements, taken BEFORE any testing
+// state is applied. While a test runs, the dashboard keeps showing these
+// values; on failure they are restored (see restorePreviousMetrics).
+// This must be captured before currentMetrics is reset — snapshotting
+// after the reset would only preserve the null values (PR #66 review).
+let previousMetrics = null;
+
+// Latest intermediate (partial) Cloudflare bandwidth values, kept
+// separate from currentMetrics (PR #108 review): onResultsChange fires
+// repeatedly while the speed test runs, and those partial values must
+// never block the final onFinish result or count as a completed
+// measurement. They are only ever live values — the committed result
+// comes from applyBandwidthMetrics() with the onFinish values.
+let liveBandwidthMetrics = {
+    download: null,
+    upload: null
+};
+
 function setText(id, value) {
     const element = $(id);
     if (element) element.textContent = value;
@@ -285,6 +303,47 @@ function clearLiveMetrics() {
     currentMetrics.score = 0;
     metricsRestoredFromHistory = false;
     offlineClearedMetrics = true;
+}
+
+// ─── Previous-Metrics Snapshot (Issue #59) ─────────────
+
+/**
+ * Save the last completed measurements BEFORE any testing state is
+ * applied. Must be called before currentMetrics is reset in
+ * startNetworkTest(); snapshotting afterwards would only preserve the
+ * null values (the ordering bug flagged in the PR #66 review).
+ */
+function snapshotPreviousMetrics() {
+    previousMetrics = { ...currentMetrics };
+}
+
+/**
+ * Put the snapshotted measurements back into currentMetrics (e.g. after
+ * a failed test or an offline interruption) and clear the snapshot so a
+ * later finally block does not restore them a second time.
+ */
+function restorePreviousMetrics() {
+    if (!previousMetrics) return false;
+
+    currentMetrics = { ...previousMetrics };
+    previousMetrics = null;
+    metricsRestoredFromHistory = false;
+
+    return true;
+}
+
+/**
+ * True when at least one new measurement was produced by the current run.
+ * A run that measured nothing at all is a failed test, not a success.
+ */
+function hasNewMeasurements() {
+    return (
+        currentMetrics.download !== null ||
+        currentMetrics.upload !== null ||
+        currentMetrics.ping !== null ||
+        currentMetrics.jitter !== null ||
+        currentMetrics.packetLoss !== null
+    );
 }
 
 function applyConnectivityStatusIndicator(score = currentMetrics.score) {
@@ -1595,7 +1654,16 @@ function updateChartDescription(items) {
 function abortTestIfOffline() {
     if (!isDeviceOffline()) return false;
 
-    clearLiveMetrics();
+    // An offline interruption mid-test restores the previous results
+    // instead of wiping them. While offline the dashboard still shows
+    // the Offline state; the previous results reappear when the device
+    // is back online.
+    if (testInProgress && previousMetrics) {
+        restorePreviousMetrics();
+    } else {
+        clearLiveMetrics();
+    }
+
     detectNetworkType();
     updateDashboard();
     updateApplicationReadiness();
@@ -1623,6 +1691,11 @@ async function startNetworkTest() {
         return;
     }
 
+    // Snapshot the previous results FIRST, before any testing state is
+    // applied. (PR #66 review: snapshotting after the reset below would
+    // only preserve the null values.)
+    snapshotPreviousMetrics();
+
     testInProgress = true;
     metricsRestoredFromHistory = false;
     offlineClearedMetrics = false;
@@ -1644,7 +1717,7 @@ async function startNetworkTest() {
         "testMessage",
         profile
             ? `Running ${profile.label} (about ${profile.estimated_seconds}s)...`
-            : "Measuring download, upload, ping and jitter..."
+            : "Testing network..."
     );
     setText("dnsStatus", "Checking DNS on the server...");
 
@@ -1658,6 +1731,12 @@ async function startNetworkTest() {
         networkType: currentMetrics.networkType,
         networkTypeDetail: currentMetrics.networkTypeDetail,
         score: 0
+    };
+
+    // A new run starts with no intermediate bandwidth values either.
+    liveBandwidthMetrics = {
+        download: null,
+        upload: null
     };
 
     updateDashboard();
@@ -1718,8 +1797,19 @@ async function startNetworkTest() {
 
         detectNetworkType();
 
+        // No new measurement at all (backend, bandwidth and latency all
+        // unavailable) is a failed test, not a successful one. Throw so
+        // the failure path restores the previous results and reports the
+        // failure instead of showing "Unavailable" everywhere.
+        if (!hasNewMeasurements()) {
+            throw new Error("No network measurements could be completed.");
+        }
+
         currentMetrics.score =
             sharedCalculateConnectivityScore(currentMetrics);
+
+        // Commit: the new results replace the previous ones.
+        previousMetrics = null;
 
         lastTestTime = new Date().toISOString();
 
@@ -1797,12 +1887,20 @@ async function startNetworkTest() {
             renderProfileResultStopped();
         }
 
+        // A run that did not complete successfully still holds its
+        // snapshot: restore the previous results so the dashboard never
+        // shows "Unavailable" for a failed test. On success the snapshot
+        // was already cleared when the new results were committed.
+        if (previousMetrics) {
+            restorePreviousMetrics();
+        }
+
         if (isDeviceOffline()) {
-            clearLiveMetrics();
             updateDashboard();
             updateApplicationReadiness();
             updateNetworkRecommendation();
         } else {
+            updateDashboard();
             updateNetworkStatus();
         }
     }
@@ -2246,11 +2344,9 @@ function applyBackendMetrics(data) {
 
 async function runCloudflareBandwidthTest() {
     try {
-        setText(
-            "testMessage",
-            "Measuring download and upload speed..."
-        );
-
+        // Do not change the test message here: the single
+        // "Testing network..." state set by startNetworkTest covers the
+        // whole run.
         const module = await import(
             "https://cdn.skypack.dev/@cloudflare/speedtest"
         );
@@ -2318,34 +2414,27 @@ async function runCloudflareBandwidthTest() {
                 try {
                     if (isDeviceOffline()) return;
 
+                    // Intermediate values are kept in
+                    // liveBandwidthMetrics, NOT in currentMetrics
+                    // (PR #108 review): writing them into
+                    // currentMetrics let a partial measurement block
+                    // the final onFinish result in
+                    // applyBandwidthMetrics() and made
+                    // hasNewMeasurements() treat an incomplete run as
+                    // a success. The dashboard keeps showing the
+                    // previous results meanwhile.
                     if (type === "download") {
-                        const value =
-                            test.results?.getDownloadBandwidth?.();
-
-                        if (isValidMetric(value)) {
-                            currentMetrics.download =
-                                Number(value) / 1000000;
-
-                            setText(
-                                "download",
-                                currentMetrics.download.toFixed(2)
-                            );
-                        }
+                        recordLiveBandwidthResult(
+                            "download",
+                            test.results?.getDownloadBandwidth?.()
+                        );
                     }
 
                     if (type === "upload") {
-                        const value =
-                            test.results?.getUploadBandwidth?.();
-
-                        if (isValidMetric(value)) {
-                            currentMetrics.upload =
-                                Number(value) / 1000000;
-
-                            setText(
-                                "upload",
-                                currentMetrics.upload.toFixed(2)
-                            );
-                        }
+                        recordLiveBandwidthResult(
+                            "upload",
+                            test.results?.getUploadBandwidth?.()
+                        );
                     }
 
                 } catch (error) {
@@ -2435,6 +2524,37 @@ async function runCloudflareBandwidthTest() {
     }
 }
 
+/**
+ * Record an intermediate (partial) Cloudflare bandwidth value, in bits
+ * per second. It is stored in liveBandwidthMetrics only — never in
+ * currentMetrics — so a partial measurement can neither block the final
+ * result nor count as a completed measurement (PR #108 review).
+ */
+function recordLiveBandwidthResult(type, value) {
+    if (!isValidMetric(value)) return;
+
+    const mbps = Number(value) / 1000000;
+
+    if (type === "download") {
+        liveBandwidthMetrics.download = mbps;
+    } else if (type === "upload") {
+        liveBandwidthMetrics.upload = mbps;
+    }
+}
+
+function getLiveBandwidthMetrics() {
+    return { ...liveBandwidthMetrics };
+}
+
+/**
+ * Apply the FINAL Cloudflare bandwidth result. This is called only with
+ * the values from the onFinish callback (see
+ * runCloudflareBandwidthTest): intermediate onResultsChange values never
+ * reach this function — they are kept in liveBandwidthMetrics. A final
+ * value fills a slot only when it is still null, so a backend
+ * measurement (applied first by applyBackendMetrics) is never
+ * overwritten by the bandwidth test.
+ */
 function applyBandwidthMetrics(result) {
     if (!result) return;
 
@@ -2528,7 +2648,14 @@ function updateDashboard() {
             sharedCalculateConnectivityScore(currentMetrics);
     }
 
-    const display = resolveDashboardDisplayState(currentMetrics, {
+    // While a test is running, keep showing the previous results instead
+    // of the in-progress (empty) metrics, so the dashboard never flashes
+    // "Unavailable" for an ongoing test. New values are only displayed
+    // once the test completes (testInProgress becomes false).
+    const displayMetrics =
+        testInProgress && previousMetrics ? previousMetrics : currentMetrics;
+
+    const display = resolveDashboardDisplayState(displayMetrics, {
         isOffline: offline,
         isTesting: testInProgress,
         isHistoryRestored: metricsRestoredFromHistory
@@ -3801,6 +3928,10 @@ if (typeof module !== "undefined" && module.exports) {
         renderForecastSection,
         formatProtocolSummary,
         runNetworkProtocolTest,
+        recordLiveBandwidthResult,
+        getLiveBandwidthMetrics,
+        applyBandwidthMetrics,
+        hasNewMeasurements,
         runBackendNetworkQualityTest,
         applyBackendMetrics,
         getCurrentMetrics: () => currentMetrics
