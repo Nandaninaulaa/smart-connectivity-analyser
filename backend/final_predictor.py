@@ -24,6 +24,10 @@ Model refresh (issue #37):
   successfully. If a refresh fails (or there are no longer enough
   records), the previous model stays in use and is reported as stale
   together with the refresh error.
+* Records can be saved while a candidate trains. Before publishing, the
+  data version is checked again; an outdated candidate is discarded and
+  training is retried on the latest data. If the data keeps changing,
+  the previous model stays in use and is reported as stale.
 """
 
 from __future__ import annotations
@@ -65,6 +69,10 @@ FEATURES = [
 
 SEQUENCE_LENGTH = 8
 
+# How many times a refresh retrains when the eligible data changes while
+# a candidate model is being trained.
+MAX_REFRESH_ATTEMPTS = 3
+
 
 def training_data_version(data):
     """Return a stable fingerprint of the eligible training data."""
@@ -93,6 +101,9 @@ class FinalConnectivityPredictor:
         # Version of the eligible data last seen in the database.
         self.latest_data_version = None
         self.last_refresh_error = None
+        # Version that failed to train (not enough records or a fit
+        # error). It is not retried until the data changes.
+        self._failed_data_version = None
         self._refresh_lock = threading.Lock()
 
     @property
@@ -193,40 +204,79 @@ class FinalConnectivityPredictor:
         model.fit(X, y)
         return model, len(X)
 
-    def _refresh(self, data, version):
-        """Retrain on ``data``. Caller must hold ``_refresh_lock``."""
+    def _record_failure(self, version, message):
+        """Keep the previous model and report why the refresh failed."""
 
         self.latest_data_version = version
+        self.last_refresh_error = message
+        if self.model is None:
+            self.ready = False
+            self.message = message
 
-        if len(data) <= SEQUENCE_LENGTH:
-            message = (
-                f"Need at least {SEQUENCE_LENGTH + 1} "
-                "complete records for prediction."
-            )
-            self.last_refresh_error = message
-            if self.model is None:
-                self.ready = False
-                self.message = message
-            return False
+    def _refresh(self, data, version):
+        """Retrain on ``data``. Caller must hold ``_refresh_lock``.
 
-        try:
-            model, samples = self._fit(data)
-        except Exception as error:  # Keep the previous model on failure.
-            self.last_refresh_error = f"Model refresh failed: {error}"
-            if self.model is None:
-                self.ready = False
-                self.message = self.last_refresh_error
-            return False
+        New records are saved without this lock, so the eligible data can
+        change while ``_fit()`` runs. Before publishing, the data is read
+        again: if its version no longer matches the one the candidate was
+        trained on, the candidate is discarded and training is retried on
+        the latest data, up to ``MAX_REFRESH_ATTEMPTS`` times.
+        """
 
-        # Swap in the new model only after it trained successfully.
-        self.model = model
-        self.record_count = len(data)
-        self.training_samples = samples
-        self.data_version = version
-        self.last_refresh_error = None
-        self.ready = True
-        self.message = "HistGradientBoosting model trained successfully."
-        return True
+        for _ in range(MAX_REFRESH_ATTEMPTS):
+            self.latest_data_version = version
+
+            if len(data) <= SEQUENCE_LENGTH:
+                self._failed_data_version = version
+                self._record_failure(
+                    version,
+                    f"Need at least {SEQUENCE_LENGTH + 1} "
+                    "complete records for prediction.",
+                )
+                return False
+
+            try:
+                model, samples = self._fit(data)
+            except Exception as error:  # Keep the previous model on failure.
+                self._failed_data_version = version
+                self._record_failure(
+                    version, f"Model refresh failed: {error}"
+                )
+                return False
+
+            # Recheck the data immediately before publishing.
+            current = self._load_complete_data()
+            current_version = training_data_version(current)
+
+            if current_version == version:
+                # Swap in the new model only after it trained successfully
+                # on data that is still current.
+                self.model = model
+                self.record_count = len(data)
+                self.training_samples = samples
+                self.data_version = version
+                self.latest_data_version = version
+                self.last_refresh_error = None
+                self._failed_data_version = None
+                self.ready = True
+                self.message = (
+                    "HistGradientBoosting model trained successfully."
+                )
+                return True
+
+            # The candidate is outdated: discard it and retry on the
+            # latest data.
+            data, version = current, current_version
+
+        # The data kept changing. Not a failure of this data, so the next
+        # request may try again.
+        self._record_failure(
+            version,
+            "The training data changed during each of "
+            f"{MAX_REFRESH_ATTEMPTS} training attempts; the outdated "
+            "candidate model was discarded.",
+        )
+        return False
 
     def train(self):
         """Train on the current data. Returns whether a model is ready."""
@@ -266,10 +316,7 @@ class FinalConnectivityPredictor:
                 self.latest_data_version = version
                 return False
 
-            if (
-                version == self.latest_data_version
-                and self.last_refresh_error is not None
-            ):
+            if version == self._failed_data_version:
                 # This exact data already failed to train; don't retry
                 # on every request until the data changes again.
                 return False

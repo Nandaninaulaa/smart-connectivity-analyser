@@ -94,12 +94,19 @@ def delete_newest(path, count):
 
 
 class FitCounter:
-    """Wrap ``_fit`` to count training runs, optionally slowing them down."""
+    """Wrap ``_fit`` to count training runs, optionally slowing them down.
 
-    def __init__(self, predictor, delay=0.0, error=None):
+    ``during(call_number)`` runs inside the training call, after training
+    has started and before the candidate model is returned. Tests use it
+    to change the database deterministically while a model trains.
+    """
+
+    def __init__(self, predictor, delay=0.0, error=None, during=None):
         self.calls = 0
         self.delay = delay
         self.error = error
+        self.during = during
+        self.trained_on = []
         self._original = predictor._fit
         self._lock = threading.Lock()
         predictor._fit = self
@@ -107,11 +114,16 @@ class FitCounter:
     def __call__(self, data):
         with self._lock:
             self.calls += 1
+            call_number = self.calls
+        self.trained_on.append(fp.training_data_version(data))
         if self.delay:
             time.sleep(self.delay)
         if self.error is not None:
             raise self.error
-        return self._original(data)
+        result = self._original(data)
+        if self.during is not None:
+            self.during(call_number)
+        return result
 
 
 @pytest.fixture
@@ -257,6 +269,139 @@ def test_prediction_during_refresh_uses_a_complete_model(db, trained):
     assert 0.0 <= trained.predict() <= 100.0
     refresher.join(timeout=30)
     assert trained.record_count == 22
+
+
+# ------------------------------------------------------------
+# Data changes while a candidate model is training
+# ------------------------------------------------------------
+
+def database_version(predictor):
+    return fp.training_data_version(predictor._load_complete_data())
+
+
+def on_first_call(action):
+    def during(call_number):
+        if call_number == 1:
+            action()
+    return during
+
+
+def test_record_inserted_during_training_is_not_published_as_fresh(
+    db, trained
+):
+    add_record(db)
+    counter = FitCounter(
+        trained, during=on_first_call(lambda: add_record(db))
+    )
+
+    assert trained.refresh_if_stale() is True
+
+    # The first candidate (21 records) was discarded; the published model
+    # was trained on the latest data (22 records).
+    assert counter.calls == 2
+    assert counter.trained_on[0] != counter.trained_on[1]
+    assert trained.data_version == counter.trained_on[1]
+    assert trained.data_version == database_version(trained)
+    assert trained.record_count == 22
+    assert trained.training_samples == 22 - fp.SEQUENCE_LENGTH
+    assert trained.stale is False
+    assert trained.check_staleness() is False
+    assert trained.last_refresh_error is None
+
+
+def test_record_deleted_during_training_is_not_published_as_fresh(
+    db, trained
+):
+    add_record(db)
+    counter = FitCounter(
+        trained, during=on_first_call(lambda: delete_newest(db, 2))
+    )
+
+    assert trained.refresh_if_stale() is True
+
+    assert counter.calls == 2
+    assert trained.data_version == counter.trained_on[1]
+    assert trained.data_version == database_version(trained)
+    assert trained.record_count == 19
+    assert trained.stale is False
+
+
+def test_dataset_deleted_during_training_keeps_previous_model(db, trained):
+    old_model = trained.model
+    old_version = trained.data_version
+    add_record(db)
+
+    def delete_everything():
+        delete_newest(db, 1000)
+
+    counter = FitCounter(trained, during=on_first_call(delete_everything))
+
+    assert trained.refresh_if_stale() is False
+
+    # The outdated candidate was discarded, and the now-empty dataset
+    # cannot train a replacement.
+    assert counter.calls == 1
+    assert trained.model is old_model
+    assert trained.data_version == old_version
+    assert trained.record_count == 20
+    assert trained.ready is True
+    assert trained.stale is True
+    assert trained.latest_data_version == database_version(trained)
+    assert "Need at least 9" in trained.last_refresh_error
+
+
+def test_data_changing_on_every_attempt_discards_candidate(db, trained):
+    old_model = trained.model
+    old_version = trained.data_version
+    add_record(db)
+    counter = FitCounter(trained, during=lambda _call: add_record(db))
+
+    assert trained.refresh_if_stale() is False
+
+    assert counter.calls == fp.MAX_REFRESH_ATTEMPTS
+    assert trained.model is old_model
+    assert trained.data_version == old_version
+    assert trained.record_count == 20
+    assert trained.ready is True
+    assert trained.stale is True
+    assert trained.latest_data_version == database_version(trained)
+    assert "changed during" in trained.last_refresh_error
+    assert trained.status()["stale"] is True
+
+    # This was not a failure of the data itself: once the data is stable,
+    # the next request retrains on it.
+    counter.during = None
+    assert trained.refresh_if_stale() is True
+    assert trained.data_version == database_version(trained)
+    assert trained.record_count == 20 + 1 + fp.MAX_REFRESH_ATTEMPTS
+    assert trained.stale is False
+    assert trained.last_refresh_error is None
+
+
+def test_initial_training_publishes_only_current_data(db):
+    add_records(db, 10)
+    predictor = fp.FinalConnectivityPredictor(db_path=db)
+    counter = FitCounter(
+        predictor, during=on_first_call(lambda: add_record(db))
+    )
+
+    assert predictor.train() is True
+    assert counter.calls == 2
+    assert predictor.record_count == 11
+    assert predictor.data_version == database_version(predictor)
+
+
+def test_initial_training_with_data_always_changing_is_not_ready(db):
+    add_records(db, 10)
+    predictor = fp.FinalConnectivityPredictor(db_path=db)
+    FitCounter(predictor, during=lambda _call: add_record(db))
+
+    assert predictor.train() is False
+    assert predictor.ready is False
+    assert predictor.model is None
+    assert "changed during" in predictor.message
+    with pytest.raises(RuntimeError):
+        predictor.predict()
 
 
 # ------------------------------------------------------------
