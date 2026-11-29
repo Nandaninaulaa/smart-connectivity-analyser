@@ -803,6 +803,23 @@ PACKET_LOSS_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# The summary formats differ slightly across operating systems:
+# Windows: "Packets: Sent = 2, Received = 2, Lost = 0"
+# Linux:   "4 packets transmitted, 3 received, 25% packet loss"
+# macOS:   "2 packets transmitted, 2 packets received, 0.0% packet loss"
+WINDOWS_RECEIVED_PATTERN = re.compile(r"\\bReceived\\s*=\\s*(\\d+)\\b", re.IGNORECASE)
+UNIX_RECEIVED_PATTERN = re.compile(
+    r"\\b\\d+\\s+packets?\\s+transmitted\\s*,\\s*(\\d+)\\s+(?:packets?\\s+)?received\\b",
+    re.IGNORECASE,
+)
+
+
+def parse_received_packet_count(output):
+    """Return the received-packet count from ping's summary, when present."""
+    match = WINDOWS_RECEIVED_PATTERN.search(output) or UNIX_RECEIVED_PATTERN.search(output)
+    return int(match.group(1)) if match else None
+
+
 
 def parse_ping_output(output):
     """Return (ping_times_ms, packet_loss_percent) from ping output.
@@ -908,10 +925,20 @@ def build_ping_result(target, packet_count, output, stderr=""):
             status_code=503, detail=f"Ping measurement failed: {reason}"
         )
 
-    if packet_loss is None:
-        packet_loss = ((packet_count - len(ping_times)) / packet_count) * 100
+    # The summary is authoritative for packet counts. Individual reply
+    # lines provide latency samples, but some ping implementations or
+    # captured outputs may omit one or more reply details.
+    reported_received = parse_received_packet_count(output)
+    received_count = (
+        reported_received if reported_received is not None else len(ping_times)
+    )
 
-    return summarize_ping(target, packet_count, ping_times, packet_loss, "icmp")
+    if packet_loss is None:
+        packet_loss = ((packet_count - received_count) / packet_count) * 100
+
+    result = summarize_ping(target, packet_count, ping_times, packet_loss, "icmp")
+    result["packets_received"] = received_count
+    return result
 
 
 def measure_ping(packet_count=DEFAULT_PACKET_COUNT):
