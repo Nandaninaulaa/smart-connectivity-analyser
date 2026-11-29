@@ -11,7 +11,10 @@
 
     const _metricsMod =
         typeof root.formatMetric !== "undefined"
-            ? { formatMetric: root.formatMetric }
+            ? {
+                formatMetric: root.formatMetric,
+                listUnavailableMetrics: root.listUnavailableMetrics
+            }
             : require("./metrics.js");
 
     const _scoreMod =
@@ -216,6 +219,25 @@ function describePacketLossMethod(method) {
     }
 }
 
+/**
+ * Message for measurements that could not be obtained in a live test.
+ * Empty when nothing is missing, or when nothing was measured at all
+ * (the dashboard is then simply empty, not partially failed).
+ */
+function describeUnavailableMetrics(labels = []) {
+    if (!Array.isArray(labels) || labels.length === 0) return "";
+
+    const list =
+        labels.length === 1
+            ? labels[0]
+            : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+
+    return (
+        `Could not measure ${list}. ` +
+        "Shown as Unavailable; this is not a value of 0."
+    );
+}
+
 function resolveDashboardDisplayState(
     metrics = {},
     {
@@ -232,6 +254,8 @@ function resolveDashboardDisplayState(
             jitter: "Unavailable",
             packetLoss: "Unavailable",
             packetLossMethod: describePacketLossMethod(null),
+            unavailableMetrics: [],
+            unavailableNote: "",
             score: 0,
             metricsSubtitle: "Offline — live measurements unavailable",
             indicator: resolveConnectivityIndicator(0, {
@@ -245,7 +269,21 @@ function resolveDashboardDisplayState(
         ? Math.max(0, Number(metrics.score))
         : _scoreMod.calculateConnectivityScore(metrics);
 
+    // Only after a live measurement: not while testing, not for values
+    // restored from history, and not on an empty dashboard.
+    const unavailableMetrics =
+        isTesting || isHistoryRestored
+            ? []
+            : _metricsMod.listUnavailableMetrics(metrics);
+    const measuredCount = 5 - unavailableMetrics.length;
+    const reportUnavailable =
+        !isTesting && !isHistoryRestored && measuredCount > 0;
+
     return {
+        unavailableMetrics: reportUnavailable ? unavailableMetrics : [],
+        unavailableNote: reportUnavailable
+            ? describeUnavailableMetrics(unavailableMetrics)
+            : "",
         download: _metricsMod.formatMetric(metrics.download),
         upload: _metricsMod.formatMetric(metrics.upload),
         ping: _metricsMod.formatMetric(metrics.ping),
@@ -275,6 +313,7 @@ function resolveDashboardDisplayState(
         root.isDeviceOffline = isDeviceOffline;
         root.resolveConnectivityIndicator = resolveConnectivityIndicator;
         root.resolveDashboardDisplayState = resolveDashboardDisplayState;
+        root.describeUnavailableMetrics = describeUnavailableMetrics;
         root.describePacketLossMethod = describePacketLossMethod;
         root.normalizePacketLossMethod = normalizePacketLossMethod;
     }
@@ -286,6 +325,7 @@ function resolveDashboardDisplayState(
             isDeviceOffline,
             resolveConnectivityIndicator,
             resolveDashboardDisplayState,
+            describeUnavailableMetrics,
             describePacketLossMethod,
             normalizePacketLossMethod
         };

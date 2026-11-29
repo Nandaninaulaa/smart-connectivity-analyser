@@ -54,6 +54,9 @@ const _metrics =
             isValidMetric: globalThis.isValidMetric,
             safeNumber: globalThis.safeNumber,
             firstValid: globalThis.firstValid,
+            isValidMeasurement: globalThis.isValidMeasurement,
+            firstValidMeasurement: globalThis.firstValidMeasurement,
+            listUnavailableMetrics: globalThis.listUnavailableMetrics,
             isValidMetricNumber: globalThis.isValidMetricNumber,
             formatNumber: globalThis.formatNumber,
             formatMetric: globalThis.formatMetric,
@@ -65,6 +68,9 @@ var {
     isValidMetric,
     safeNumber,
     firstValid,
+    isValidMeasurement,
+    firstValidMeasurement,
+    listUnavailableMetrics,
     isValidMetricNumber,
     formatNumber,
     formatMetric,
@@ -1152,31 +1158,37 @@ function normalizeHistoryItem(item = {}) {
             item.time ||
             new Date().toISOString(),
 
-        download_mbps: firstValid(
+        // Unavailable measurements (null, blank, non-numeric, negative or
+        // out of range) stay null. They are never turned into 0, so they
+        // cannot distort averages or charts. A real 0 is kept.
+        download_mbps: firstValidMeasurement([
             item.download_mbps,
             item.download,
             item.downloadSpeed
-        ),
+        ]),
 
-        upload_mbps: firstValid(
+        upload_mbps: firstValidMeasurement([
             item.upload_mbps,
             item.upload,
             item.uploadSpeed
+        ]),
+
+        ping: firstValidMeasurement([item.ping_ms, item.ping]),
+
+        jitter: firstValidMeasurement([item.jitter_ms, item.jitter]),
+
+        packet_loss: firstValidMeasurement(
+            [
+                item.packet_loss,
+                item.packetLoss,
+                item.packet_loss_percent
+            ],
+            100
         ),
 
-        ping: firstValid(item.ping_ms, item.ping),
-
-        jitter: firstValid(item.jitter_ms, item.jitter),
-
-        packet_loss: firstValid(
-            item.packet_loss,
-            item.packetLoss,
-            item.packet_loss_percent
-        ),
-
-        connectivity_score: firstValid(
-            item.connectivity_score,
-            item.score
+        connectivity_score: firstValidMeasurement(
+            [item.connectivity_score, item.score],
+            100
         )
     };
 }
@@ -2293,23 +2305,28 @@ function formatProtocolSummary(result) {
 function applyBackendMetrics(data) {
     if (!data || typeof data !== "object") return;
 
-    currentMetrics.ping = firstValid(
+    // Only valid measurements are applied; an unavailable value never
+    // overwrites a measurement with 0.
+    currentMetrics.ping = firstValidMeasurement([
         data.ping_ms,
         data.ping,
         currentMetrics.ping
-    );
+    ]);
 
-    currentMetrics.jitter = firstValid(
+    currentMetrics.jitter = firstValidMeasurement([
         data.jitter_ms,
         data.jitter,
         currentMetrics.jitter
-    );
+    ]);
 
-    currentMetrics.packetLoss = firstValid(
-        data.packet_loss,
-        data.packet_loss_percent,
-        data.packetLoss,
-        currentMetrics.packetLoss
+    currentMetrics.packetLoss = firstValidMeasurement(
+        [
+            data.packet_loss,
+            data.packet_loss_percent,
+            data.packetLoss,
+            currentMetrics.packetLoss
+        ],
+        100
     );
 
     // Remember how packet loss was measured so the dashboard can tell
@@ -2318,19 +2335,19 @@ function applyBackendMetrics(data) {
         data.method
     );
 
-    currentMetrics.download = firstValid(
+    currentMetrics.download = firstValidMeasurement([
         data.download_mbps,
         data.download,
         data.downloadSpeed,
         currentMetrics.download
-    );
+    ]);
 
-    currentMetrics.upload = firstValid(
+    currentMetrics.upload = firstValidMeasurement([
         data.upload_mbps,
         data.upload,
         data.uploadSpeed,
         currentMetrics.upload
-    );
+    ]);
 
     currentMetrics.networkType =
         data.network_type ||
@@ -2560,14 +2577,14 @@ function applyBandwidthMetrics(result) {
 
     if (
         currentMetrics.download === null &&
-        isValidMetric(result.download)
+        isValidMeasurement(result.download)
     ) {
         currentMetrics.download = Number(result.download);
     }
 
     if (
         currentMetrics.upload === null &&
-        isValidMetric(result.upload)
+        isValidMeasurement(result.upload)
     ) {
         currentMetrics.upload = Number(result.upload);
     }
@@ -2674,6 +2691,11 @@ function updateDashboard() {
             display.packetLossMethod.method || "";
     }
     setText("metricsSubtitle", display.metricsSubtitle);
+    setText("metricsUnavailableNote", display.unavailableNote);
+    const unavailableNoteElement = $("metricsUnavailableNote");
+    if (unavailableNoteElement) {
+        unavailableNoteElement.hidden = !display.unavailableNote;
+    }
 
     const networkLabel = offline
         ? "Offline"

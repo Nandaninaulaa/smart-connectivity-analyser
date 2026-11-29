@@ -285,6 +285,14 @@ labelled "TCP connection failures, not ICMP packet loss", because the share
 of failed TCP connections is an estimate and not ICMP packet loss. Results
 restored from saved history have no recorded method and show no label.
 
+**Unavailable measurements are not zero.** A measurement that could not be
+obtained (missing, failed, negative, out of range or not a number) is shown
+as "Unavailable" and stored as `null`. It is never turned into `0`, and it is
+left out of session averages, the peak speed and the history chart. A real
+measured `0` stays `0`. After a live test in which some measurements failed,
+the dashboard lists them (for example "Could not measure ping and jitter.").
+The API rejects a saved record in which nothing was measured.
+
 **Using a profile:** `GET /api/network-quality?profile=quick`. Without the
 `profile` parameter the endpoint behaves exactly as before, so existing callers
 keep working. An unknown profile returns `400` with the list of valid profile
