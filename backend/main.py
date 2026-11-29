@@ -807,9 +807,9 @@ PACKET_LOSS_PATTERN = re.compile(
 # Windows: "Packets: Sent = 2, Received = 2, Lost = 0"
 # Linux:   "4 packets transmitted, 3 received, 25% packet loss"
 # macOS:   "2 packets transmitted, 2 packets received, 0.0% packet loss"
-WINDOWS_RECEIVED_PATTERN = re.compile(r"\\bReceived\\s*=\\s*(\\d+)\\b", re.IGNORECASE)
+WINDOWS_RECEIVED_PATTERN = re.compile(r"\bReceived\s*=\s*(\d+)\b", re.IGNORECASE)
 UNIX_RECEIVED_PATTERN = re.compile(
-    r"\\b\\d+\\s+packets?\\s+transmitted\\s*,\\s*(\\d+)\\s+(?:packets?\\s+)?received\\b",
+    r"\b\d+\s+packets?\s+transmitted\s*,\s*(\d+)\s+(?:packets?\s+)?received\b",
     re.IGNORECASE,
 )
 
