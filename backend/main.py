@@ -42,18 +42,12 @@ import json
 import logging
 import math
 import ipaddress
-import socket
 import sys
 
-try:
-    import psutil
-except ImportError:  # Keep automatic diagnostics available without the optional metadata provider.
-    psutil = None
-
-logger = logging.getLogger(__name__)
-
 import platform
+import socket
 import subprocess
+import time
 
 import re
 
@@ -61,6 +55,13 @@ import statistics
 from datetime import date, datetime, timedelta, timezone
 
 from backend.dns_check import check_dns
+
+try:
+    import psutil
+except ImportError:  # Automatic diagnostics must remain available without interface metadata.
+    psutil = None
+
+logger = logging.getLogger(__name__)
 
 # ============================================================
 # AI MODEL IMPORTS
@@ -71,9 +72,11 @@ if str(AI_BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(AI_BACKEND_DIR))
 
 from anomaly_explanation import build_anomaly_explanation
+from history_lock import history_write_lock
 
 try:
     import torch
+    from anomaly_calibration import load_calibration, resolve_artifact_set
     from ai_engine import (
         FEATURES,
         SEQUENCE_LENGTH,
@@ -222,11 +225,41 @@ AI_MODEL_DIR = BASE_DIR / "backend" / "models"
 AI_PREDICTION_MODEL_PATH = AI_MODEL_DIR / "connectivity_predictor.pt"
 AI_ANOMALY_MODEL_PATH = AI_MODEL_DIR / "anomaly_autoencoder.pt"
 AI_SCALER_PATH = AI_MODEL_DIR / "scaler.json"
+AI_CALIBRATION_PATH = AI_MODEL_DIR / "anomaly_calibration.json"
+# Versioned, atomically published model + scaler + calibration sets
+# (issue #40). Preferred over the flat legacy files above.
+AI_ANOMALY_ARTIFACT_DIR = AI_MODEL_DIR / "anomaly"
+
+LEGACY_THRESHOLD_METHOD = "mean_std(k=2) on training records"
+# Used only when no threshold has been set at all.
+DEFAULT_ANOMALY_THRESHOLD = 0.05
 
 ai_prediction_model = None
 ai_anomaly_model = None
 ai_scaler = None
 ai_anomaly_threshold = None
+# How the served threshold was obtained (issue #40).
+ai_anomaly_threshold_info = {
+    "source": None,
+    "method": None,
+    "calibration": None,
+    "calibration_message": None,
+    "artifact_version": None,
+    "artifact_message": None,
+}
+
+
+def legacy_training_threshold(errors):
+    """Pre-calibration threshold: mean + 2 std of in-sample errors."""
+
+    if not errors:
+        return DEFAULT_ANOMALY_THRESHOLD
+    mean_error = sum(errors) / len(errors)
+    variance = sum(
+        (value - mean_error) ** 2
+        for value in errors
+    ) / len(errors)
+    return mean_error + 2.0 * math.sqrt(variance)
 
 
 def load_ai_models():
@@ -234,13 +267,32 @@ def load_ai_models():
     global ai_anomaly_model
     global ai_scaler
     global ai_anomaly_threshold
+    global ai_anomaly_threshold_info
 
     if torch is None:
         return False, f"PyTorch/AI import failed: {AI_IMPORT_ERROR}"
 
+    # Prefer the published artifact set: its model, scaler and calibration
+    # were written together and verified against the manifest hashes.
+    artifact_set, artifact_message = resolve_artifact_set(AI_ANOMALY_ARTIFACT_DIR)
+    if artifact_set is not None:
+        model_path = artifact_set["model"]
+        scaler_path = artifact_set["scaler"]
+        calibration_path = artifact_set["calibration"]
+        artifact_version = artifact_set["version"]
+    else:
+        if artifact_message:
+            logger.warning(
+                "Ignoring published anomaly artifacts: %s", artifact_message
+            )
+        model_path = AI_ANOMALY_MODEL_PATH
+        scaler_path = AI_SCALER_PATH
+        calibration_path = AI_CALIBRATION_PATH
+        artifact_version = None
+
     required = [
-        AI_ANOMALY_MODEL_PATH,
-        AI_SCALER_PATH,
+        model_path,
+        scaler_path,
     ]
 
     missing = [str(path) for path in required if not path.exists()]
@@ -248,21 +300,49 @@ def load_ai_models():
         return False, f"Missing AI files: {', '.join(missing)}"
 
     try:
-        with open(AI_SCALER_PATH, "r", encoding="utf-8") as file:
+        with open(scaler_path, "r", encoding="utf-8") as file:
             ai_scaler = json.load(file)
 
         ai_anomaly_model = TransformerAutoencoder()
         ai_anomaly_model.load_state_dict(
             torch.load(
-                AI_ANOMALY_MODEL_PATH,
+                model_path,
                 map_location="cpu",
                 weights_only=True,
             )
         )
         ai_anomaly_model.eval()
 
-        # Establish an anomaly threshold from reconstruction errors
-        # on the same real measurements used during training.
+        # Prefer the validation-calibrated threshold, but only when it
+        # was computed for exactly this model file and scaler.
+        calibration, reason = load_calibration(
+            calibration_path,
+            model_path,
+            ai_scaler,
+            FEATURES,
+        )
+        if calibration is not None:
+            ai_anomaly_threshold = calibration["threshold"]
+            ai_anomaly_threshold_info = {
+                "source": "validation_calibration",
+                "method": calibration.get("method"),
+                "calibration": {
+                    "validation_records": calibration.get("validation_records"),
+                    "training_records": calibration.get("training_records"),
+                    "validation_period": calibration.get("validation_period"),
+                    "created_at": calibration.get("created_at"),
+                },
+                "calibration_message": None,
+                "artifact_version": artifact_version,
+                "artifact_message": artifact_message,
+            }
+            return True, "AI anomaly model and final prediction model loaded successfully."
+
+        if calibration_path.exists():
+            logger.warning("Ignoring anomaly calibration: %s", reason)
+
+        # Legacy fallback: reconstruction errors on the stored records,
+        # which may include the records the model was trained on.
         data = load_network_data()
         errors = []
 
@@ -281,17 +361,15 @@ def load_ai_models():
                 ).item()
                 errors.append(error_value)
 
-        if errors:
-            mean_error = sum(errors) / len(errors)
-            variance = sum(
-                (value - mean_error) ** 2
-                for value in errors
-            ) / len(errors)
-            ai_anomaly_threshold = (
-                mean_error + 2.0 * math.sqrt(variance)
-            )
-        else:
-            ai_anomaly_threshold = 0.05
+        ai_anomaly_threshold = legacy_training_threshold(errors)
+        ai_anomaly_threshold_info = {
+            "source": "legacy_training_errors" if errors else "default",
+            "method": LEGACY_THRESHOLD_METHOD if errors else "fixed 0.05",
+            "calibration": None,
+            "calibration_message": reason,
+            "artifact_version": artifact_version,
+            "artifact_message": artifact_message,
+        }
 
         return True, "AI anomaly model and final prediction model loaded successfully."
 
@@ -300,6 +378,14 @@ def load_ai_models():
         ai_anomaly_model = None
         ai_scaler = None
         ai_anomaly_threshold = None
+        ai_anomaly_threshold_info = {
+            "source": None,
+            "method": None,
+            "calibration": None,
+            "calibration_message": None,
+            "artifact_version": None,
+            "artifact_message": None,
+        }
         return False, f"AI model loading failed: {error}"
 
 
@@ -741,6 +827,7 @@ def parse_ping_output(output):
     return ping_times, packet_loss
 
 
+
 # ============================================================
 # NETWORK INTERFACE DISCOVERY AND VALIDATION
 # ============================================================
@@ -760,13 +847,7 @@ def _has_usable_ipv4(addresses):
 
 
 def discover_network_interfaces():
-    """Return interface names and link state only where ping can bind reliably.
-
-    Linux iputils supports binding by interface name (-I); Apple's ping has
-    the bound-interface option (-b). Windows ping's -S source-address option
-    is IPv6-only, while this endpoint measures an IPv4 target, so Windows
-    deliberately remains in automatic mode.
-    """
+    """Return only interface names and link state on platforms that support binding."""
     automatic = {
         "id": "auto",
         "name": "Automatic (System default)",
@@ -806,11 +887,7 @@ def discover_network_interfaces():
 
 
 def validate_network_interface(interface_name=None):
-    """Return 'auto' or a currently-up, IPv4-capable interface identifier.
-
-    The discovery snapshot is refreshed for every diagnostic request. That
-    catches adapters removed or disconnected after the picker was populated.
-    """
+    """Return 'auto' or a currently-up, IPv4-capable interface identifier."""
     if interface_name is None or str(interface_name).strip().lower() in {"", "auto", "default"}:
         return "auto"
 
@@ -852,7 +929,6 @@ def build_ping_command(target, packet_count, timeout_seconds, system, interface=
         raise ValueError(f"Interface binding is not supported by this platform's IPv4 ping command: {system}")
 
     if system == "Windows":
-        # -n: number of pings, -w: reply timeout in milliseconds.
         return [
             "ping",
             "-n", str(packet_count),
@@ -861,7 +937,6 @@ def build_ping_command(target, packet_count, timeout_seconds, system, interface=
         ]
 
     if system == "Darwin":
-        # Apple's -b binds the ping socket to the named interface.
         command = [
             "ping",
             "-c", str(packet_count),
@@ -872,7 +947,6 @@ def build_ping_command(target, packet_count, timeout_seconds, system, interface=
         command.append(target)
         return command
 
-    # Linux iputils -I accepts an interface name and binds the source route.
     command = [
         "ping",
         "-c", str(packet_count),
@@ -884,8 +958,55 @@ def build_ping_command(target, packet_count, timeout_seconds, system, interface=
     return command
 
 
+TCP_PROBE_PORT = 443
+
+
+def measure_tcp_probes(target, packet_count, timeout_seconds, port=TCP_PROBE_PORT):
+    """Time TCP connection attempts; return the successful times in ms.
+
+    Used when the ping command cannot run (for example on hosted servers
+    without a ping binary or ICMP permission). A TCP handshake needs no
+    special privileges and takes about one network round trip. Each
+    failed or timed-out attempt counts as a lost probe.
+    """
+    probe_times = []
+    for _ in range(packet_count):
+        start = time.perf_counter()
+        try:
+            with socket.create_connection((target, port), timeout=timeout_seconds):
+                pass
+        except OSError:
+            continue
+        probe_times.append(round((time.perf_counter() - start) * 1000, 2))
+    return probe_times
+
+
+def measure_with_tcp_fallback(target, packet_count, timeout_seconds, ping_error):
+    """Measure with TCP probes after ping failed with ping_error."""
+    probe_times = measure_tcp_probes(target, packet_count, timeout_seconds)
+
+    # Every probe failing could be an outage or blocked outbound traffic,
+    # so report that nothing could be measured instead of a 100% loss.
+    if not probe_times:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"{ping_error} The TCP fallback probes to "
+                f"{target}:{TCP_PROBE_PORT} also failed, so packet loss "
+                "could not be measured."
+            ),
+        )
+
+    packet_loss = ((packet_count - len(probe_times)) / packet_count) * 100
+    return summarize_ping(target, packet_count, probe_times, packet_loss, "tcp")
+
+
 def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
-    """Run ping on the requested adapter, rechecking it immediately beforehand."""
+    """Run ping, optionally bound to a validated adapter.
+
+    TCP fallback is retained for automatic mode only: a generic TCP socket
+    cannot be reliably pinned to the selected interface on every platform.
+    """
     target = "1.1.1.1"
     timeout_seconds = 2
     selected_interface = validate_network_interface(interface)
@@ -895,7 +1016,6 @@ def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
         interface=selected_interface,
     )
 
-    # 10 packets keeps the original 30 s limit; longer runs scale up.
     subprocess_timeout = max(30, packet_count * 2 + 10)
 
     try:
@@ -907,13 +1027,20 @@ def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
         )
         output = process.stdout
         if selected_interface != "auto":
-            # Recheck after ping too, so unplugging an adapter during the
-            # measurement is not misreported as ordinary packet loss.
             validate_network_interface(selected_interface)
+    except HTTPException:
+        raise
     except FileNotFoundError:
-        raise HTTPException(
-            status_code=503,
-            detail="The ping command is not available on this server.",
+        if selected_interface != "auto":
+            raise HTTPException(
+                status_code=503,
+                detail="The ping command is not available; selected-interface diagnostics cannot run without it.",
+            )
+        return measure_with_tcp_fallback(
+            target,
+            packet_count,
+            timeout_seconds,
+            "The ping command is not available on this server.",
         )
     except subprocess.TimeoutExpired:
         if selected_interface != "auto":
@@ -928,21 +1055,32 @@ def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
 
     ping_times, packet_loss = parse_ping_output(output)
 
-    # No replies and no loss summary means ping failed to run, which is
-    # not the same as a real 100% packet loss.
     if not ping_times and packet_loss is None:
-        # Recheck after the OS command too: a device can disappear between
-        # the pre-flight validation and ping opening its socket.
+        reason = process.stderr.strip() or "ping produced no output"
         if selected_interface != "auto":
             validate_network_interface(selected_interface)
-        reason = process.stderr.strip() or "ping produced no output"
-        raise HTTPException(
-            status_code=503, detail=f"Ping measurement failed: {reason}"
+            raise HTTPException(
+                status_code=503,
+                detail=f"Ping measurement failed on interface '{selected_interface}': {reason}. TCP fallback is disabled because it cannot be bound to the selected interface.",
+            )
+        return measure_with_tcp_fallback(
+            target,
+            packet_count,
+            timeout_seconds,
+            f"Ping measurement failed: {reason}.",
         )
 
     if packet_loss is None:
         packet_loss = ((packet_count - len(ping_times)) / packet_count) * 100
 
+    return summarize_ping(target, packet_count, ping_times, packet_loss, "icmp")
+
+
+def summarize_ping(target, packet_count, ping_times, packet_loss, method):
+    """Build the network-quality response from round-trip times.
+
+    method is "icmp" (system ping) or "tcp" (TCP connection probes).
+    """
     if len(ping_times) == 0:
         return {
             "target": target,
@@ -954,6 +1092,7 @@ def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
             "max_ping_ms": None,
             "jitter_ms": None,
             "status": "unreachable",
+            "method": method,
         }
 
     average_ping = statistics.mean(ping_times)
@@ -987,6 +1126,7 @@ def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
         "jitter_ms": round(jitter, 2),
         "samples": ping_times,
         "status": status,
+        "method": method,
     }
 
 
@@ -1000,7 +1140,7 @@ def network_quality(
     profile: str | None = Query(default=None),
     interface: str | None = Query(default=None, max_length=128),
 ):
-    # No profile and no interface: exactly the original behaviour.
+    # Preserve the original call signature when no interface was supplied.
     if profile is None:
         if interface is None:
             return measure_ping(DEFAULT_PACKET_COUNT)
@@ -1052,7 +1192,11 @@ def save_network_test(data: NetworkTest):
 
 
 
-    with history_database(HISTORY_SAVE_ERROR) as connection:
+    # Held around the write and commit so the prediction model is never
+    # published between a record's commit and its own data check (#37).
+    with history_write_lock, history_database(
+        HISTORY_SAVE_ERROR
+    ) as connection:
         cursor = connection.cursor()
         cursor.execute(
             """
@@ -1315,11 +1459,28 @@ def ai_status():
         "message": AI_MODELS_MESSAGE,
         "prediction_model": {
             "name": "HistGradientBoosting",
-            "loaded": FINAL_PREDICTOR_READY,
+            **prediction_model_status(),
         },
         "anomaly_model": {
             "name": "Transformer Autoencoder",
             "loaded": ai_anomaly_model is not None,
+            "threshold": (
+                None
+                if ai_anomaly_threshold is None
+                else round(float(ai_anomaly_threshold), 6)
+            ),
+            "threshold_source": ai_anomaly_threshold_info.get("source"),
+            "threshold_method": ai_anomaly_threshold_info.get("method"),
+            "calibration": ai_anomaly_threshold_info.get("calibration"),
+            "calibration_message": ai_anomaly_threshold_info.get(
+                "calibration_message"
+            ),
+            "artifact_version": ai_anomaly_threshold_info.get(
+                "artifact_version"
+            ),
+            "artifact_message": ai_anomaly_threshold_info.get(
+                "artifact_message"
+            ),
         },
         "records_available": len(data),
         "sequence_length": SEQUENCE_LENGTH,
@@ -1330,9 +1491,56 @@ def ai_status():
 # AI PREDICTION - HISTGRADIENTBOOSTING
 # ============================================================
 
+def final_predictor_ready():
+    """Current readiness of the prediction model (it can change at runtime)."""
+
+    if final_predictor is None:
+        return False
+    return bool(getattr(final_predictor, "ready", FINAL_PREDICTOR_READY))
+
+
+def prediction_model_status(check_data=True):
+    """Readiness and training-data version details for the API."""
+
+    status = {"loaded": final_predictor_ready()}
+    if final_predictor is None or not hasattr(final_predictor, "status"):
+        return status
+
+    if check_data:
+        try:
+            final_predictor.check_staleness()
+        except sqlite3.Error:
+            logger.exception("Could not check prediction training data")
+
+    details = final_predictor.status()
+    status.update(
+        {
+            "stale": details["stale"],
+            "training_data_version": details["training_data_version"],
+            "training_records": details["training_records"],
+            "last_refresh_error": details["last_refresh_error"],
+        }
+    )
+    return status
+
+
 @app.get("/api/ai/prediction")
 def ai_prediction():
-    if not FINAL_PREDICTOR_READY:
+    model_refreshed = False
+    refresh = getattr(final_predictor, "refresh_if_stale", None)
+
+    if callable(refresh):
+        # Retrains only when eligible training data changed (issue #37).
+        try:
+            model_refreshed = refresh()
+        except sqlite3.Error:
+            logger.exception("Prediction model refresh failed")
+            raise HTTPException(
+                status_code=500,
+                detail="Could not refresh the prediction model.",
+            )
+
+    if not final_predictor_ready():
         raise HTTPException(
             status_code=503,
             detail=getattr(final_predictor, "message", AI_MODELS_MESSAGE),
@@ -1361,6 +1569,8 @@ def ai_prediction():
                 2,
             ),
             "predicted_quality": quality,
+            "model_refreshed": model_refreshed,
+            "model_status": prediction_model_status(check_data=False),
         }
 
     except Exception as error:
@@ -1426,7 +1636,13 @@ def ai_anomaly():
             ai_scaler,
         )
 
-        threshold = float(ai_anomaly_threshold or 0.05)
+        # A calibrated threshold of exactly 0.0 is valid, so only a
+        # missing threshold falls back to the default (not a falsy one).
+        threshold = float(
+            DEFAULT_ANOMALY_THRESHOLD
+            if ai_anomaly_threshold is None
+            else ai_anomaly_threshold
+        )
         if not math.isfinite(threshold):
             raise ValueError("The anomaly threshold is not finite.")
         is_anomaly = reconstruction_error > threshold
@@ -1441,6 +1657,8 @@ def ai_anomaly():
                 6,
             ),
             "threshold": round(threshold, 6),
+            "threshold_source": ai_anomaly_threshold_info.get("source"),
+            "threshold_method": ai_anomaly_threshold_info.get("method"),
             "status": (
                 "Anomaly detected"
                 if is_anomaly
@@ -1569,7 +1787,9 @@ def delete_network_history():
 
 
 
-    with history_database(HISTORY_DELETE_ERROR) as connection:
+    with history_write_lock, history_database(
+        HISTORY_DELETE_ERROR
+    ) as connection:
         connection.execute("DELETE FROM network_tests")
         connection.commit()
 

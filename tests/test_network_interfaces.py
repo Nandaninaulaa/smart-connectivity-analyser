@@ -226,3 +226,39 @@ def test_network_interfaces_endpoint_uses_safe_automatic_fallback(monkeypatch, c
     assert response.json()["supported"] is False
     assert response.json()["selected"] == "auto"
     assert len(response.json()["interfaces"]) == 1
+
+
+def test_profiled_request_uses_the_selected_interface(monkeypatch, client):
+    _install_snapshot(monkeypatch)
+    commands = _fake_ping(monkeypatch, LINUX_OUTPUT)
+
+    response = client.get(
+        "/api/network-quality",
+        params={"profile": "quick", "interface": "eth0"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["profile"] == "quick"
+    assert commands
+    assert commands[0][commands[0].index("-I") + 1] == "eth0"
+
+
+def test_missing_psutil_disables_selection_but_keeps_automatic_diagnostics(monkeypatch, client):
+    monkeypatch.setattr(main.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(main, "psutil", None)
+    commands = _fake_ping(monkeypatch, LINUX_OUTPUT)
+
+    interfaces = client.get("/api/network-interfaces")
+    assert interfaces.status_code == 200
+    assert interfaces.json()["supported"] is False
+    assert interfaces.json()["selected"] == "auto"
+    assert [item["id"] for item in interfaces.json()["interfaces"]] == ["auto"]
+
+    response = client.get("/api/network-quality")
+    assert response.status_code == 200
+    assert commands
+    assert "-I" not in commands[0]
+
+    selected = client.get("/api/network-quality", params={"interface": "eth0"})
+    assert selected.status_code == 400
+    assert "not supported" in selected.json()["detail"]

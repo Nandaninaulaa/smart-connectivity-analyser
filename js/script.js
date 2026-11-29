@@ -23,6 +23,7 @@ let savedMarkers = [];
 let sessionTimer = null;
 let sessionStartTime = Date.now();
 let lastTestTime = null;
+let lastCompletedDiagnostic = null;
 let downtimeSeconds = 0;
 let currentLocation = null;
 let sessionTests = [];
@@ -37,6 +38,8 @@ let currentMetrics = {
     ping: null,
     jitter: null,
     packetLoss: null,
+    // How packetLoss was measured: "icmp", "tcp" or null (unknown).
+    packetLossMethod: null,
     networkType: "Unknown",
     networkTypeDetail: "Connection type",
     score: 0
@@ -192,6 +195,10 @@ function setupButtons() {
         "click",
         exportHistoryToCSV
     );
+    $("exportJSON")?.addEventListener(
+      "click",
+       exportDiagnosticToJSON
+    );
 
     $("historyRange")?.addEventListener("change", (event) => {
         loadNetworkHistory(event.target.value);
@@ -256,7 +263,8 @@ const _networkStatus =
             resolveNetworkType: globalThis.resolveNetworkType,
             isDeviceOffline: globalThis.isDeviceOffline,
             resolveConnectivityIndicator: globalThis.resolveConnectivityIndicator,
-            resolveDashboardDisplayState: globalThis.resolveDashboardDisplayState
+            resolveDashboardDisplayState: globalThis.resolveDashboardDisplayState,
+            normalizePacketLossMethod: globalThis.normalizePacketLossMethod
         };
 
 var {
@@ -264,7 +272,8 @@ var {
     resolveNetworkType,
     isDeviceOffline,
     resolveConnectivityIndicator,
-    resolveDashboardDisplayState
+    resolveDashboardDisplayState,
+    normalizePacketLossMethod
 } = _networkStatus;
 
 function clearLiveMetrics() {
@@ -273,6 +282,7 @@ function clearLiveMetrics() {
     currentMetrics.ping = null;
     currentMetrics.jitter = null;
     currentMetrics.packetLoss = null;
+    currentMetrics.packetLossMethod = null;
     currentMetrics.score = 0;
     metricsRestoredFromHistory = false;
     offlineClearedMetrics = true;
@@ -1617,7 +1627,6 @@ async function startNetworkTest() {
     testInProgress = true;
     metricsRestoredFromHistory = false;
     offlineClearedMetrics = false;
-
     const button = $("startTest");
 
     // NEW: profile selection (null = original standard test)
@@ -1659,6 +1668,7 @@ async function startNetworkTest() {
         ping: null,
         jitter: null,
         packetLoss: null,
+        packetLossMethod: null,
         networkType: currentMetrics.networkType,
         networkTypeDetail: currentMetrics.networkTypeDetail,
         score: 0
@@ -1757,12 +1767,18 @@ async function startNetworkTest() {
 
         updateHistoryChart(sessionTests);
         updateSessionStatistics();
-
         // Do not save an empty record when every check failed.
         if (outcome?.state !== "error") {
             await saveNetworkTest(entry);
+
+            preserveLastCompletedDiagnostic(
+                outcome,
+                currentMetrics,
+                lastTestTime
+            );
+
             await loadConnectivityForecast();
-        }
+     }
 
         setText("testMessage", describeOutcome(profile, outcome));
 
@@ -1773,6 +1789,7 @@ async function startNetworkTest() {
                     ? "Diagnostic failed."
                     : "Network test completed."
         );
+        
 
     } catch (error) {
         console.error("Network test failed:", error);
@@ -1782,7 +1799,6 @@ async function startNetworkTest() {
             ? `Network interface diagnostic failed: ${detail}`
             : "Network test failed. Check that the backend server is running and you are connected to the internet, then try again.";
         setText("testMessage", message);
-
         showToast(selectedInterface !== "auto" ? detail : "Network test failed.");
 
     } finally {
@@ -1805,6 +1821,13 @@ async function startNetworkTest() {
             updateNetworkStatus();
         }
     }
+}
+function preserveLastCompletedDiagnostic(outcome, metrics, timestamp) {
+    if (outcome?.state === "error") return;
+    lastCompletedDiagnostic = {
+        ...metrics,
+        timestamp
+    };
 }
 /* =========================================================
    DIAGNOSTIC PROFILES
@@ -2302,6 +2325,12 @@ function applyBackendMetrics(data) {
         currentMetrics.packetLoss
     );
 
+    // Remember how packet loss was measured so the dashboard can tell
+    // ICMP packet loss from a TCP connection failure rate.
+    currentMetrics.packetLossMethod = normalizePacketLossMethod(
+        data.method
+    );
+
     currentMetrics.download = firstValid(
         data.download_mbps,
         data.download,
@@ -2621,6 +2650,13 @@ function updateDashboard() {
     setText("ping", display.ping);
     setText("jitter", display.jitter);
     setText("packetLoss", display.packetLoss);
+    setText("packetLossMethod", display.packetLossMethod.label);
+    const packetLossMethodElement = $("packetLossMethod");
+    if (packetLossMethodElement) {
+        packetLossMethodElement.title = display.packetLossMethod.detail;
+        packetLossMethodElement.dataset.method =
+            display.packetLossMethod.method || "";
+    }
     setText("metricsSubtitle", display.metricsSubtitle);
 
     const networkLabel = offline
@@ -2655,10 +2691,8 @@ function updateDashboard() {
             "Your device is offline. Connect to a network first."
         );
     }
-
     updateSessionStatistics();
 }
-
 /* =========================================================
    APPLICATION READINESS
    ========================================================= */
@@ -3455,8 +3489,102 @@ async function saveNetworkTest(testData) {
             error.message
         );
     }
-}
 
+
+}
+function exportDiagnosticToJSON() {
+    if (!lastCompletedDiagnostic) {
+        showToast("No completed diagnostic available to export.");
+        return;
+    }
+
+    try {
+        const report = buildDiagnosticJSON(
+            lastCompletedDiagnostic
+        );
+
+        const json = JSON.stringify(report, null, 2);
+
+        const blob = new Blob(
+            [json],
+            { type: "application/json;charset=utf-8" }
+        );
+
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+
+        link.href = url;
+        const timestamp = report.diagnostic.timestamp;
+
+const datePart =
+    typeof timestamp === "string" && timestamp.length >= 10
+        ? timestamp.slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+
+link.download = `connectivity-diagnostic-${datePart}.json`;
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        URL.revokeObjectURL(url);
+
+        showToast("Diagnostic JSON exported successfully.");
+    } catch (error) {
+        console.error("JSON export failed:", error);
+        showToast("Could not export diagnostic JSON.");
+    }
+}
+function buildDiagnosticJSON(diagnostic, exportedAt = new Date().toISOString()) {
+    const toMetric = (value, max = Infinity) =>
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= max
+        ? value
+        : null;
+
+const metrics = {
+    download_mbps: toMetric(diagnostic.download),
+    upload_mbps: toMetric(diagnostic.upload),
+    ping_ms: toMetric(diagnostic.ping),
+    jitter_ms: toMetric(diagnostic.jitter),
+    packet_loss_percent: toMetric(diagnostic.packetLoss, 100),
+    connectivity_score: toMetric(diagnostic.score, 100)
+};
+
+
+    const availableMetrics = Object.values(metrics)
+        .filter(value =>
+            typeof value === "number" &&
+            Number.isFinite(value)
+        ).length;
+
+    return {
+        schema_version: "1.0.0",
+        exported_at: exportedAt,
+        diagnostic: {
+            status: "completed",
+            result_status: availableMetrics === Object.keys(metrics).length
+                ? "complete"
+                : "partial",
+            timestamp: diagnostic.timestamp,
+            network_type: diagnostic.networkType ?? "Unknown"
+        },
+        measurement_metadata: {
+            source: "Smart Connectivity Analyser",
+            units: {
+                download_mbps: "Mbps",
+                upload_mbps: "Mbps",
+                ping_ms: "ms",
+                jitter_ms: "ms",
+                packet_loss_percent: "%",
+                connectivity_score: "score"
+            }
+        },
+        metrics
+    };
+}
 /* =========================================================
    CSV EXPORT
    ========================================================= */
@@ -3696,6 +3824,8 @@ if (typeof window !== "undefined") {
     window.calculateConnectivityScore =
         sharedCalculateConnectivityScore;
 
+    window.buildDiagnosticJSON = buildDiagnosticJSON;
+    window.exportDiagnosticToJSON = exportDiagnosticToJSON;
     window.getConnectivityStatus =
         getConnectivityStatus;
 
@@ -3765,6 +3895,8 @@ if (typeof module !== "undefined" && module.exports) {
         formatAnomalyMetric,
         loadNetworkHistory,
         normalizeHistoryItem,
+        buildDiagnosticJSON,
+        exportDiagnosticToJSON,
         applyHistoryMetricFilter,
         smartConnectivity,
         detectLocation,
@@ -3780,11 +3912,13 @@ if (typeof module !== "undefined" && module.exports) {
         renderForecastSection,
         formatProtocolSummary,
         runNetworkProtocolTest,
+        runBackendNetworkQualityTest,
         normalizeNetworkInterfaces,
         resolveNetworkInterfaceSelection,
         loadNetworkInterfaces,
         buildNetworkQualityUrl,
-        runBackendNetworkQualityTest
+        applyBackendMetrics,
+        getCurrentMetrics: () => currentMetrics
     };
 }
 /* =========================================================
