@@ -1146,6 +1146,60 @@ async def diagnostic_progress_events(request, profile_id=None):
         yield encode_sse_event("done", {"status": "failed"})
 
 
+def summarize_ping(target, packet_count, ping_times, packet_loss, method):
+    """Build the network-quality response from round-trip times.
+
+    method is "icmp" (system ping) or "tcp" (TCP connection probes).
+    """
+    if len(ping_times) == 0:
+        return {
+            "target": target,
+            "packets_sent": packet_count,
+            "packets_received": 0,
+            "packet_loss": 100.0,
+            "ping_ms": None,
+            "min_ping_ms": None,
+            "max_ping_ms": None,
+            "jitter_ms": None,
+            "status": "unreachable",
+            "method": method,
+        }
+
+    average_ping = statistics.mean(ping_times)
+
+    # Jitter: mean absolute difference between consecutive replies.
+    if len(ping_times) >= 2:
+        jitter = statistics.mean(
+            abs(ping_times[i] - ping_times[i - 1])
+            for i in range(1, len(ping_times))
+        )
+    else:
+        jitter = 0.0
+
+    if average_ping <= 50:
+        status = "excellent"
+    elif average_ping <= 100:
+        status = "good"
+    elif average_ping <= 200:
+        status = "average"
+    else:
+        status = "poor"
+
+    return {
+        "target": target,
+        "packets_sent": packet_count,
+        "packets_received": len(ping_times),
+        "packet_loss": round(packet_loss, 2),
+        "ping_ms": round(average_ping, 2),
+        "min_ping_ms": round(min(ping_times), 2),
+        "max_ping_ms": round(max(ping_times), 2),
+        "jitter_ms": round(jitter, 2),
+        "samples": ping_times,
+        "status": status,
+        "method": method,
+    }
+
+
 @app.get("/api/diagnostic-profiles")
 def get_diagnostic_profiles():
     return {"default": None, "profiles": list_profiles()}
