@@ -38,6 +38,8 @@ let currentMetrics = {
     ping: null,
     jitter: null,
     packetLoss: null,
+    // How packetLoss was measured: "icmp", "tcp" or null (unknown).
+    packetLossMethod: null,
     networkType: "Unknown",
     networkTypeDetail: "Connection type",
     score: 0
@@ -260,7 +262,8 @@ const _networkStatus =
             resolveNetworkType: globalThis.resolveNetworkType,
             isDeviceOffline: globalThis.isDeviceOffline,
             resolveConnectivityIndicator: globalThis.resolveConnectivityIndicator,
-            resolveDashboardDisplayState: globalThis.resolveDashboardDisplayState
+            resolveDashboardDisplayState: globalThis.resolveDashboardDisplayState,
+            normalizePacketLossMethod: globalThis.normalizePacketLossMethod
         };
 
 var {
@@ -268,7 +271,8 @@ var {
     resolveNetworkType,
     isDeviceOffline,
     resolveConnectivityIndicator,
-    resolveDashboardDisplayState
+    resolveDashboardDisplayState,
+    normalizePacketLossMethod
 } = _networkStatus;
 
 function clearLiveMetrics() {
@@ -277,6 +281,7 @@ function clearLiveMetrics() {
     currentMetrics.ping = null;
     currentMetrics.jitter = null;
     currentMetrics.packetLoss = null;
+    currentMetrics.packetLossMethod = null;
     currentMetrics.score = 0;
     metricsRestoredFromHistory = false;
     offlineClearedMetrics = true;
@@ -1649,6 +1654,7 @@ async function startNetworkTest() {
         ping: null,
         jitter: null,
         packetLoss: null,
+        packetLossMethod: null,
         networkType: currentMetrics.networkType,
         networkTypeDetail: currentMetrics.networkTypeDetail,
         score: 0
@@ -2208,6 +2214,12 @@ function applyBackendMetrics(data) {
         currentMetrics.packetLoss
     );
 
+    // Remember how packet loss was measured so the dashboard can tell
+    // ICMP packet loss from a TCP connection failure rate.
+    currentMetrics.packetLossMethod = normalizePacketLossMethod(
+        data.method
+    );
+
     currentMetrics.download = firstValid(
         data.download_mbps,
         data.download,
@@ -2527,6 +2539,13 @@ function updateDashboard() {
     setText("ping", display.ping);
     setText("jitter", display.jitter);
     setText("packetLoss", display.packetLoss);
+    setText("packetLossMethod", display.packetLossMethod.label);
+    const packetLossMethodElement = $("packetLossMethod");
+    if (packetLossMethodElement) {
+        packetLossMethodElement.title = display.packetLossMethod.detail;
+        packetLossMethodElement.dataset.method =
+            display.packetLossMethod.method || "";
+    }
     setText("metricsSubtitle", display.metricsSubtitle);
 
     const networkLabel = offline
@@ -3781,7 +3800,10 @@ if (typeof module !== "undefined" && module.exports) {
         loadConnectivityForecast,
         renderForecastSection,
         formatProtocolSummary,
-        runNetworkProtocolTest
+        runNetworkProtocolTest,
+        runBackendNetworkQualityTest,
+        applyBackendMetrics,
+        getCurrentMetrics: () => currentMetrics
     };
 }
 /* =========================================================
