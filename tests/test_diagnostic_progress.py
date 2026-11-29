@@ -169,7 +169,7 @@ def test_async_ping_falls_back_to_tcp_when_ping_binary_is_unavailable(monkeypatc
     async def missing_ping(*_args, **_kwargs):
         raise FileNotFoundError("ping")
 
-    async def fake_tcp_probes(target, packet_count, timeout_seconds, port):
+    async def fake_tcp_probes(target, packet_count, timeout_seconds, port=main.TCP_PROBE_PORT):
         assert target == "1.1.1.1"
         assert packet_count == 2
         assert timeout_seconds == 2
