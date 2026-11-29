@@ -29,13 +29,111 @@ const sampleHistory = [
 
 async function openScenario(browser, scenario, viewport = { width: 1440, height: 1000 }) {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+  let historyRetentionDays = null;
+  let managedHistory = scenario === "history-management"
+    ? [
+        {
+          ...sampleHistory[0],
+          id: 101,
+          timestamp: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString()
+        },
+        {
+          ...sampleHistory[1],
+          id: 102,
+          timestamp: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString()
+        },
+        {
+          ...sampleHistory[1],
+          id: 103,
+          timestamp: new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString()
+        }
+      ]
+    : sampleHistory;
   await page.addInitScript(() => {
     window.API_BASE = "http://127.0.0.1:8000/api";
   });
   await page.route("http://127.0.0.1:8000/api/**", async (route) => {
     const url = new URL(route.request().url());
+    const method = route.request().method();
+
+    if (scenario === "history-management" && url.pathname.endsWith("/network-history/retention")) {
+      if (method === "GET") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            retention_days: historyRetentionDays,
+            max_retention_days: 3650
+          })
+        });
+        return;
+      }
+
+      if (method === "PUT") {
+        const payload = route.request().postDataJSON();
+        historyRetentionDays = payload.retention_days;
+        const before = managedHistory.length;
+        if (historyRetentionDays !== null) {
+          const cutoff = Date.now() - historyRetentionDays * 24 * 60 * 60 * 1000;
+          managedHistory = managedHistory.filter((record) => {
+            const timestamp = Date.parse(record.timestamp);
+            return !Number.isFinite(timestamp) || timestamp >= cutoff;
+          });
+        }
+        const deletedCount = before - managedHistory.length;
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            status: "success",
+            retention_days: historyRetentionDays,
+            deleted_count: deletedCount,
+            cleanup_scheduled: false,
+            message: "Retention updated."
+          })
+        });
+        return;
+      }
+    }
+
+    if (scenario === "history-management" && url.pathname.endsWith("/network-history/selected") && method === "DELETE") {
+      const payload = route.request().postDataJSON();
+      const selectedIds = new Set(payload.ids);
+      const before = managedHistory.length;
+      managedHistory = managedHistory.filter((record) => !selectedIds.has(record.id));
+      const deletedCount = before - managedHistory.length;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "success",
+          deleted_count: deletedCount,
+          message: `Deleted ${deletedCount} selected local history record(s).`
+        })
+      });
+      return;
+    }
+
     if (url.pathname.endsWith("/network-history")) {
-      if (scenario === "api-failure") {
+      if (scenario === "history-management" && method === "DELETE") {
+        const deletedCount = managedHistory.length;
+        managedHistory = [];
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            status: "success",
+            deleted_count: deletedCount,
+            message: "Network history deleted"
+          })
+        });
+      } else if (scenario === "history-management") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(managedHistory)
+        });
+      } else if (scenario === "api-failure") {
         await route.fulfill({
           status: 503,
           contentType: "application/json",
@@ -268,7 +366,75 @@ async function openScenario(browser, scenario, viewport = { width: 1440, height:
     assert.ok(fs.statSync(screenshotPath).size > 0);
     await explained.close();
 
+    // Exercise the issue #79 retention and deletion controls against a
+    // stateful API mock so the browser verifies confirmation, refreshed
+    // history rows, and the absence of deleted rows from CSV export.
+    const managed = await openScenario(browser, "history-management");
+    await managed.waitForFunction(() =>
+      document.querySelectorAll("#historyRecordsList input[data-history-id]").length === 3
+    );
+    assert.equal(await managed.locator("#historyRetention").inputValue(), "");
+
+    managed.once("dialog", (dialog) => dialog.accept());
+    await managed.locator("#historyRetention").selectOption("7");
+    await managed.waitForFunction(() =>
+      document.querySelectorAll("#historyRecordsList input[data-history-id]").length === 2
+    );
+    assert.match(
+      await managed.locator("#historyRetentionMessage").innerText(),
+      /Retention saved/
+    );
+    assert.equal(
+      await managed.locator('#historyRecordsList input[data-history-id="101"]').count(),
+      0
+    );
+
+    await managed.locator('#historyRecordsList input[data-history-id="102"]').check();
+    assert.equal(
+      (await managed.locator("#selectedHistoryCount").innerText()).trim(),
+      "1 selected"
+    );
+    managed.once("dialog", (dialog) => dialog.dismiss());
+    await managed.locator("#deleteSelectedHistory").click();
+    assert.equal(
+      await managed.locator('#historyRecordsList input[data-history-id="102"]').count(),
+      1,
+      "Dismissing the confirmation must leave the selected record unchanged."
+    );
+
+    managed.once("dialog", (dialog) => dialog.accept());
+    await managed.locator("#deleteSelectedHistory").click();
+    await managed.waitForFunction(() =>
+      document.querySelectorAll("#historyRecordsList input[data-history-id]").length === 1
+    );
+    assert.equal(
+      await managed.locator('#historyRecordsList input[data-history-id="102"]').count(),
+      0
+    );
+    assert.equal(
+      await managed.locator('#historyRecordsList input[data-history-id="103"]').count(),
+      1
+    );
+
+    managed.once("dialog", (dialog) => dialog.accept());
+    await managed.locator("#deleteAllHistory").click();
+    await managed.waitForFunction(() =>
+      document.querySelectorAll("#historyRecordsList input[data-history-id]").length === 0 &&
+      document.querySelector("#historyRecordsList").textContent.includes("No records")
+    );
+    await managed.locator("#exportCSV").click();
+    assert.match(
+      await managed.locator("#toast-message").innerText(),
+      /No network history available to export/
+    );
+    await managed.screenshot({
+      path: path.join(output, "issue-79-history-controls-empty.png"),
+      fullPage: true
+    });
+    await managed.close();
+
     console.log("All four Issue #5 browser scenarios passed, including both 390x844 mobile checks; AI explanation rendering passed. Screenshots saved in artifacts/; mock dashboard screenshot saved in screenshots/mock-anomaly-dashboard.png.");
+    console.log("Issue #79 browser scenario passed: retention expiry, selected-delete cancel/confirm, delete-all confirmation, refreshed history, and empty CSV-export state.");
   } finally {
     await browser.close();
   }
