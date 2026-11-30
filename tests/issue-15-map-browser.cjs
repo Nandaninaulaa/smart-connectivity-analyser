@@ -210,7 +210,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
     await allowed.context.close();
 
-    console.log("Issue #15 browser scenarios passed: Chromium-denied permission, Chromium-granted geolocation, configured test coordinates, tile failure/retry, map marker, and dashboard availability.");
+    console.log("Issue #61 browser scenarios passed: Chromium-denied permission, Chromium-granted geolocation, configured test coordinates, tile failure/retry, map marker, and dashboard availability.");
   } finally {
     await browser.close();
   }
