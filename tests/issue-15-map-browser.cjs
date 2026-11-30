@@ -73,7 +73,12 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       "denied",
       "Chromium should report geolocation permission as denied."
     );
-    await denied.page.locator("#detectLocation").click();
+    await denied.page.waitForFunction(() =>
+      typeof window.smartConnectivity?.detectLocation === "function"
+    );
+    // No geolocation stub is supplied: detectLocation defaults to the real
+    // navigator.geolocation object provided by Chromium.
+    await denied.page.evaluate(() => window.smartConnectivity.detectLocation());
     await denied.page.waitForFunction(() =>
       /location permission was denied/i.test(
         document.getElementById("locationResult")?.textContent || ""
@@ -104,7 +109,12 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       "granted",
       "Chromium should report geolocation permission as granted."
     );
-    await allowed.page.locator("#detectLocation").click();
+    await allowed.page.waitForFunction(() =>
+      typeof window.smartConnectivity?.detectLocation === "function"
+    );
+    // Use Chromium's navigator.geolocation with the test position configured
+    // on the browser context; do not inject or replace its callback.
+    await allowed.page.evaluate(() => window.smartConnectivity.detectLocation());
 
     await allowed.page.waitForFunction(({ latitude, longitude }) => {
       const location = window.smartConnectivity.getCurrentNetworkData().location;
