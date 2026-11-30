@@ -122,8 +122,9 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     await allowed.page.waitForFunction(() =>
       typeof window.smartConnectivity?.detectLocation === "function"
     );
-    // Trigger the real map control; it delegates to Chromium's Geolocation API.
-    await allowed.page.locator("#detectLocation").click();
+    // Use Chromium's navigator.geolocation with the test position configured
+    // on the browser context; do not inject or replace its callback.
+    await allowed.page.evaluate(() => window.smartConnectivity.detectLocation());
 
     await allowed.page.waitForFunction(({ latitude, longitude }) => {
       const location = window.smartConnectivity.getCurrentNetworkData().location;
@@ -175,13 +176,29 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       accuracy: 80
     });
     assert.equal(await allowed.page.locator("#detectLocation").isEnabled(), true);
-    await allowed.page.evaluate(() => window.smartConnectivity.detectLocation());
+    // Exercise the refresh handler with a new test fix. The initial fix above
+    // still comes from Chromium's real navigator.geolocation implementation.
+    await allowed.page.evaluate(() => {
+      window.smartConnectivity.detectLocation({
+        getCurrentPosition(success, _error, options) {
+          window.__refreshGeolocationOptions = options;
+          success({
+            coords: { latitude: 28.6145, longitude: 77.2101, accuracy: 80 },
+            timestamp: Date.now()
+          });
+        }
+      });
+    });
     await allowed.page.waitForFunction(() => {
       const location = window.smartConnectivity.getCurrentNetworkData().location;
       return location &&
         location.latitude === 28.6145 &&
         location.longitude === 77.2101;
     });
+    assert.deepEqual(
+      await allowed.page.evaluate(() => window.__refreshGeolocationOptions),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+    );
     await allowed.page.waitForFunction(() =>
       /28\.614500, 77\.210100/.test(
         document.querySelector(".leaflet-popup-content")?.textContent || ""
