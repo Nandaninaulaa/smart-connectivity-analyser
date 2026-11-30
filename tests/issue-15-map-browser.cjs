@@ -6,9 +6,9 @@ const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090 };
 
 async function openDashboard(browser, { permission = "denied", blockTiles = false } = {}) {
   const context = await browser.newContext();
-  // Override Chromium's real Geolocation permission for this origin. An empty
-  // permission list explicitly denies geolocation; the granted case below
-  // uses Chromium's Geolocation implementation and configured test position.
+  // Override Chromium's real Geolocation permission for this isolated
+  // browser context. The granted case uses Playwright's supported permission
+  // grant; the denied case uses the Chromium browser-level CDP override.
   if (permission === "granted") {
     await context.grantPermissions(["geolocation"], { origin: BASE });
     await context.setGeolocation(TEST_LOCATION);
@@ -17,8 +17,9 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
   const page = await context.newPage();
 
   if (permission === "denied") {
-    // grantPermissions([]) resets to the browser default (prompt), rather
-    // than explicitly denying. Use Chromium's DevTools permission override.
+    // Use Chromium's browser-level permission override scoped to this
+    // isolated context; a page-target session would only affect the default
+    // browser context.
     const cdp = await context.newCDPSession(page);
     await cdp.send("Browser.setPermission", {
       permission: { name: "geolocation" },
