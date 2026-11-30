@@ -581,9 +581,18 @@ function clearCurrentLocation() {
 
     userMarker = null;
     locationAccuracyCircle = null;
+
+    if (connectivityMap) {
+        try {
+            connectivityMap.setView([0, 0], 2);
+        } catch (error) {
+            console.warn("Could not reset the map after clearing the detected location:", error);
+        }
+    }
 }
 
 function resolveLocationZoom(accuracy) {
+    if (accuracy === null || accuracy === undefined || accuracy === "") return 13;
     const value = Number(accuracy);
     if (!Number.isFinite(value) || value <= 0) return 13;
     if (value <= 50) return 18;
@@ -596,6 +605,7 @@ function resolveLocationZoom(accuracy) {
 }
 
 function formatLocationAccuracy(accuracy) {
+    if (accuracy === null || accuracy === undefined || accuracy === "") return "unknown";
     const value = Number(accuracy);
     if (!Number.isFinite(value) || value < 0) return "unknown";
     if (value >= 1000) return \`±\${(value / 1000).toFixed(1)} km\`;
