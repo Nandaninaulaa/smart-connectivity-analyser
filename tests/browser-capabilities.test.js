@@ -76,3 +76,38 @@ test("unsupported geolocation updates only its own diagnostic", () => {
     else global.document = previousDocument;
   }
 });
+
+
+test("location errors are mapped to clear, browser-neutral messages", () => {
+  const { getLocationErrorMessage } = require("../js/script.js");
+
+  assert.match(getLocationErrorMessage({ code: 1 }), /permission was denied/i);
+  assert.match(getLocationErrorMessage({ code: 2 }), /currently unavailable/i);
+  assert.match(getLocationErrorMessage({ code: 3 }), /timed out/i);
+  assert.match(getLocationErrorMessage(null), /couldn't determine your location/i);
+});
+
+test("map library failure is isolated and exposes an in-map retry", () => {
+  const { initializeMap } = require("../js/script.js");
+  const previousDocument = global.document;
+  const previousLeaflet = global.L;
+  const elements = new Map();
+  global.document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { textContent: "", hidden: false });
+      return elements.get(id);
+    }
+  };
+  try {
+    delete global.L;
+    initializeMap();
+    assert.match(elements.get("mapStatus").textContent, /map library did not load/i);
+    assert.equal(elements.get("retryMap").hidden, false);
+    assert.equal(elements.has("locationResult"), false);
+  } finally {
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+    if (previousLeaflet === undefined) delete global.L;
+    else global.L = previousLeaflet;
+  }
+});
