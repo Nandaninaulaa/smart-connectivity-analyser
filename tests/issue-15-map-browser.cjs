@@ -179,7 +179,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     // Exercise the refresh handler with a new test fix. The initial fix above
     // still comes from Chromium's real navigator.geolocation implementation.
     await allowed.page.evaluate(() => {
-      window.smartConnectivity.detectLocation({
+      const refreshGeolocation = {
         getCurrentPosition(success, _error, options) {
           window.__refreshGeolocationOptions = options;
           success({
@@ -187,7 +187,12 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
             timestamp: Date.now()
           });
         }
+      };
+      Object.defineProperty(navigator, "geolocation", {
+        configurable: true,
+        value: refreshGeolocation
       });
+      document.getElementById("detectLocation").click();
     });
     await allowed.page.waitForFunction(() => {
       const location = window.smartConnectivity.getCurrentNetworkData().location;
