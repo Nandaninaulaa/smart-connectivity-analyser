@@ -7,6 +7,7 @@ const {
     formatDiagnosticProgress,
     buildNetworkQualityStreamUrl,
     buildNetworkQualityJsonUrl,
+    saveNetworkTest,
     requestNetworkQualityWithProgress
 } = require("../js/script.js");
 
