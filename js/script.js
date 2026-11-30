@@ -92,14 +92,12 @@ const _alertThresholds =
             classifyNetworkQuality: globalThis.classifyNetworkQuality
         };
 
-var {
-    DEFAULT_ALERT_THRESHOLDS,
-    validateAlertThresholds,
-    evaluateNetworkAlerts,
-    classifyNetworkQuality
-} = _alertThresholds;
+const alertThresholdDefaults = _alertThresholds.DEFAULT_ALERT_THRESHOLDS;
+const validateAlertThresholdConfig = _alertThresholds.validateAlertThresholds;
+const evaluateNetworkAlertMetrics = _alertThresholds.evaluateNetworkAlerts;
+const classifyNetworkQualityFromThresholds = _alertThresholds.classifyNetworkQuality;
 
-let alertThresholds = { ...DEFAULT_ALERT_THRESHOLDS };
+let alertThresholds = { ...alertThresholdDefaults };
 
 const ANOMALY_METRIC_LABELS = Object.freeze({
     download_mbps: "Download speed",
@@ -160,11 +158,11 @@ async function loadAlertThresholds() {
         const response = await fetch(`${API_BASE}/alert-thresholds`, { cache: "no-store" });
         if (!response.ok) throw new Error("Could not load saved alert thresholds.");
         const data = await response.json();
-        alertThresholds = validateAlertThresholds(data.thresholds);
+        alertThresholds = validateAlertThresholdConfig(data.thresholds);
         setAlertThresholdInputs(alertThresholds);
         setText("alertThresholdMessage", "Saved warning thresholds loaded.");
     } catch (error) {
-        alertThresholds = { ...DEFAULT_ALERT_THRESHOLDS };
+        alertThresholds = { ...alertThresholdDefaults };
         setAlertThresholdInputs(alertThresholds);
         setText("alertThresholdMessage", error.message || "Using default warning thresholds.");
     }
@@ -185,7 +183,7 @@ async function saveAlertThresholds() {
         const candidate = Object.fromEntries(
             Object.entries(raw).map(([name, value]) => [name, Number(value)])
         );
-        const normalized = validateAlertThresholds(candidate);
+        const normalized = validateAlertThresholdConfig(candidate);
         const response = await fetch(`${API_BASE}/alert-thresholds`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
@@ -196,7 +194,7 @@ async function saveAlertThresholds() {
             throw new Error(typeof data.detail === "string" ? data.detail : "Invalid alert thresholds.");
         }
 
-        alertThresholds = validateAlertThresholds(data.thresholds);
+        alertThresholds = validateAlertThresholdConfig(data.thresholds);
         setAlertThresholdInputs(alertThresholds);
         setText("alertThresholdMessage", "Alert thresholds saved.");
         applyConnectivityStatusIndicator();
@@ -215,7 +213,7 @@ async function resetAlertThresholds() {
             throw new Error(typeof data.detail === "string" ? data.detail : "Could not reset alert thresholds.");
         }
 
-        alertThresholds = validateAlertThresholds(data.thresholds);
+        alertThresholds = validateAlertThresholdConfig(data.thresholds);
         setAlertThresholdInputs(alertThresholds);
         setText("alertThresholdMessage", "Default warning thresholds restored.");
         applyConnectivityStatusIndicator();
@@ -507,7 +505,7 @@ function applyConnectivityStatusIndicator(score = currentMetrics.score) {
     });
 
     if (!isDeviceOffline() && !testInProgress) {
-        const thresholdStatus = classifyNetworkQuality({
+        const thresholdStatus = classifyNetworkQualityFromThresholds({
             latency_ms: currentMetrics.ping,
             jitter_ms: currentMetrics.jitter,
             packet_loss_percent: currentMetrics.packetLoss
@@ -4571,7 +4569,7 @@ function updateNetworkRecommendation() {
         recommendation =
             "No active internet connection detected. Check Wi-Fi, mobile data, or airplane mode settings.";
     } else {
-        const alerts = evaluateNetworkAlerts({
+        const alerts = evaluateNetworkAlertMetrics({
             latency_ms: currentMetrics.ping,
             jitter_ms: currentMetrics.jitter,
             packet_loss_percent: currentMetrics.packetLoss
