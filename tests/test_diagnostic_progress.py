@@ -214,3 +214,65 @@ def test_stream_rejects_an_unknown_profile_before_opening(client):
 
     assert response.status_code == 400
     assert "Unknown diagnostic profile" in response.json()["detail"]["error"]
+
+
+def test_stream_forwards_selected_interface_to_async_ping(client, monkeypatch):
+    seen = {}
+
+    monkeypatch.setattr(main, "validate_network_interface", lambda iface=None: iface or "auto")
+
+    async def fake_measure(packet_count, interface=None):
+        seen["packet_count"] = packet_count
+        seen["interface"] = interface
+        return {
+            "target": "1.1.1.1",
+            "packets_sent": packet_count,
+            "packets_received": packet_count,
+            "packet_loss": 0.0,
+            "ping_ms": 14.0,
+            "jitter_ms": 1.0,
+            "status": "excellent",
+        }
+
+    monkeypatch.setattr(main, "measure_ping_async", fake_measure)
+    response = client.get("/api/network-quality/stream?profile=quick&interface=en0")
+
+    assert response.status_code == 200
+    assert seen == {"packet_count": 4, "interface": "en0"}
+    assert "event: result" in response.text
+
+
+def test_stream_rejects_unavailable_interface_before_opening(client, monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "discover_network_interfaces",
+        lambda: {
+            "supported": True,
+            "interfaces": [
+                {"id": "auto", "name": "Automatic (System default)", "status": "active", "is_default": True},
+                {"id": "en0", "name": "en0", "status": "connected", "is_default": False},
+            ],
+            "selected": "auto",
+        },
+    )
+
+    response = client.get("/api/network-quality/stream?interface=en99")
+
+    assert response.status_code == 400
+    assert "no longer available" in response.json()["detail"]
+
+
+def test_async_ping_rejects_tcp_fallback_when_interface_is_selected(monkeypatch):
+    monkeypatch.setattr(main, "validate_network_interface", lambda iface=None: iface or "auto")
+    monkeypatch.setattr(main.platform, "system", lambda: "Darwin")
+
+    async def missing_ping(*_args, **_kwargs):
+        raise FileNotFoundError("ping")
+
+    monkeypatch.setattr(main.asyncio, "create_subprocess_exec", missing_ping)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(main.measure_ping_async(2, interface="en0"))
+
+    assert exc_info.value.status_code == 503
+    assert "selected-interface" in exc_info.value.detail

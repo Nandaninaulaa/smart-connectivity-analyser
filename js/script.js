@@ -2866,10 +2866,15 @@ async function fetchNetworkQualityJson(
 
 function requestNetworkQualityWithProgress(
     profileId = null,
-    { EventSourceImpl = globalThis.EventSource, fetchImpl = fetch, onProgress = () => {} } = {}
+    {
+        EventSourceImpl = globalThis.EventSource,
+        fetchImpl = fetch,
+        onProgress = () => {},
+        interfaceId = "auto"
+    } = {}
 ) {
     if (typeof EventSourceImpl !== "function") {
-        return fetchNetworkQualityJson(profileId, fetchImpl);
+        return fetchNetworkQualityJson(profileId, fetchImpl, interfaceId);
     }
 
     return new Promise((resolve, reject) => {
@@ -2899,7 +2904,7 @@ function requestNetworkQualityWithProgress(
             fallbackStarted = true;
             close();
             try {
-                const result = await fetchNetworkQualityJson(profileId, fetchImpl);
+                const result = await fetchNetworkQualityJson(profileId, fetchImpl, interfaceId);
                 if (!settled) {
                     settled = true;
                     resolve(result);
@@ -2913,7 +2918,9 @@ function requestNetworkQualityWithProgress(
         };
 
         try {
-            source = new EventSourceImpl(buildNetworkQualityStreamUrl(API_BASE, profileId));
+            source = new EventSourceImpl(
+                buildNetworkQualityStreamUrl(API_BASE, profileId, interfaceId)
+            );
             activeDiagnosticEventSource = source;
             activeDiagnosticStreamAbort = abort;
 
