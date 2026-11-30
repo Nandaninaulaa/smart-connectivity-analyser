@@ -2,12 +2,25 @@ const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 
 const BASE = "http://127.0.0.1:4173";
+const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090 };
 
-async function openDashboard(browser, permissions = [], blockTiles = false) {
-  const context = await browser.newContext({ permissions });
+async function openDashboard(browser, { permission = "denied", blockTiles = false } = {}) {
+  const context = await browser.newContext();
+  // Override Chromium's real Geolocation permission for this origin. An empty
+  // permission list explicitly denies geolocation; the granted case below
+  // uses Chromium's Geolocation implementation and configured test position.
+  await context.grantPermissions(
+    permission === "granted" ? ["geolocation"] : [],
+    { origin: BASE }
+  );
+
+  if (permission === "granted") {
+    await context.setGeolocation(TEST_LOCATION);
+  }
+
   const page = await context.newPage();
-
   let tileRequests = 0;
+
   if (blockTiles) {
     await page.route(/^https:\/\/[abc]\.tile\.openstreetmap\.org\/.*/, async (route) => {
       tileRequests += 1;
@@ -25,54 +38,70 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
     });
   });
 
-  await page.goto(`${BASE}/index.html`, { waitUntil: "domcontentloaded" });
+  await page.goto(BASE + "/index.html", { waitUntil: "domcontentloaded" });
   await page.locator("#detectLocation").waitFor({ state: "visible" });
   return { context, page, getTileRequests: () => tileRequests };
 }
 
 (async () => {
   const browser = await chromium.launch({ headless: true });
+
   try {
-    // Denied permission: the location message is clear and the rest of the dashboard stays usable.
-    const denied = await openDashboard(browser);
-    await denied.page.evaluate(() => {
-      window.smartConnectivity.detectLocation({
-        getCurrentPosition(_onSuccess, onError) {
-          onError({ code: 1 });
-        }
-      });
-    });
-    assert.match(
-      await denied.page.locator("#locationResult").innerText(),
-      /permission was denied/i
+    // Real Chromium permission denial: click the UI control and let the
+    // browser's navigator.geolocation implementation deliver the error.
+    const denied = await openDashboard(browser, { permission: "denied" });
+    await denied.page.locator("#detectLocation").click();
+    await denied.page.waitForFunction(() =>
+      /location permission was denied/i.test(
+        document.getElementById("locationResult")?.textContent || ""
+      )
     );
-    assert.equal(await denied.page.locator("#startTest").isVisible(), true);
+
     assert.equal(await denied.page.locator("#connectivityMap").isVisible(), true);
+    assert.equal(await denied.page.locator("#startTest").isVisible(), true);
+    assert.equal(await denied.page.locator("#status").isVisible(), true);
+    assert.equal(
+      await denied.page.evaluate(() => window.smartConnectivity.getCurrentNetworkData().location),
+      null,
+      "Denied browser permission must not leave a detected location."
+    );
     await denied.context.close();
 
-    // Allowed permission + blocked tiles: detected location is applied and tile retry is offered.
-    const allowed = await openDashboard(browser, ["geolocation"], true);
-    await allowed.context.setGeolocation({ latitude: 28.6139, longitude: 77.2090 });
-    await allowed.page.waitForFunction(() => typeof window.L !== "undefined", undefined, { timeout: 20000 });
-    await allowed.page.evaluate(() => {
-      window.smartConnectivity.detectLocation({
-        getCurrentPosition(onSuccess) {
-          onSuccess({
-            coords: { latitude: 28.6139, longitude: 77.2090, accuracy: 20 },
-            timestamp: Date.now()
-          });
-        }
-      });
+    // Real Chromium permission grant + browser-configured test coordinates.
+    // Tile requests are intentionally aborted to verify map failure handling
+    // without mocking or replacing the Geolocation API.
+    const allowed = await openDashboard(browser, {
+      permission: "granted",
+      blockTiles: true
     });
+    await allowed.page.locator("#detectLocation").click();
+
+    await allowed.page.waitForFunction(({ latitude, longitude }) => {
+      const location = window.smartConnectivity.getCurrentNetworkData().location;
+      return location &&
+        location.latitude === latitude &&
+        location.longitude === longitude;
+    }, TEST_LOCATION, { timeout: 15000 });
+
     await allowed.page.waitForFunction(() =>
       /map is centered on your approximate area/i.test(
         document.getElementById("locationResult")?.textContent || ""
-      ), undefined, { timeout: 15000 });
+      )
+    );
+
     await allowed.page.waitForFunction(() =>
       /tiles could not be loaded/i.test(
         document.getElementById("mapStatus")?.textContent || ""
       ), undefined, { timeout: 20000 });
 
+    assert.ok(
+      await allowed.page.locator(".leaflet-marker-icon").count() > 0,
+      "The detected location should be represented by a map marker."
+    );
+    assert.match(
+      await allowed.page.locator(".leaflet-popup-content").innerText(),
+      /your approximate current area/i
+    );
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
@@ -80,12 +109,26 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
     const requestsBeforeRetry = allowed.getTileRequests();
     await allowed.page.locator("#retryMap").click();
     await allowed.page.waitForTimeout(1000);
-    assert.ok(allowed.getTileRequests() > requestsBeforeRetry,
-      "Retry should request map tiles again.");
+
+    assert.ok(
+      allowed.getTileRequests() > requestsBeforeRetry,
+      "Retry should request map tiles again."
+    );
+    assert.equal(
+      await allowed.page.evaluate(() => {
+        const location = window.smartConnectivity.getCurrentNetworkData().location;
+        return location &&
+          location.latitude === 28.6139 &&
+          location.longitude === 77.2090;
+      }),
+      true,
+      "The actual browser location should remain available after tile retry."
+    );
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
+    assert.equal(await allowed.page.locator("#status").isVisible(), true);
     await allowed.context.close();
 
-    console.log("Issue #15 browser scenarios passed: denied location, allowed location, tile failure/retry, and dashboard availability.");
+    console.log("Issue #15 browser scenarios passed: Chromium-denied permission, Chromium-granted geolocation, configured test coordinates, tile failure/retry, map marker, and dashboard availability.");
   } finally {
     await browser.close();
   }
