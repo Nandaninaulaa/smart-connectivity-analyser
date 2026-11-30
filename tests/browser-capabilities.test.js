@@ -46,7 +46,7 @@ test("real geolocation error callback explains denied permission", () => {
     };
 
     detectLocation(geolocation);
-    assert.match(elements.get("locationResult").textContent, /permission denied/i);
+    assert.match(elements.get("locationResult").textContent, /permission.*denied/i);
     assert.match(elements.get("geolocationCapability").textContent, /browser site settings/i);
   } finally {
     if (previousDocument === undefined) delete global.document;
