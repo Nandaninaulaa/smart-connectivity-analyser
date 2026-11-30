@@ -3,9 +3,17 @@ const assert = require("node:assert/strict");
 
 const BASE = "http://127.0.0.1:4173";
 
-async function openDashboard(browser, permissions = []) {
+async function openDashboard(browser, permissions = [], blockTiles = false) {
   const context = await browser.newContext({ permissions });
   const page = await context.newPage();
+
+  let tileRequests = 0;
+  if (blockTiles) {
+    await page.route(/^https:\/\/[abc]\.tile\.openstreetmap\.org\/.*/, async (route) => {
+      tileRequests += 1;
+      await route.abort();
+    });
+  }
 
   await page.route("http://127.0.0.1:8000/api/**", async (route) => {
     const url = new URL(route.request().url());
@@ -19,7 +27,7 @@ async function openDashboard(browser, permissions = []) {
 
   await page.goto(`${BASE}/index.html`, { waitUntil: "domcontentloaded" });
   await page.locator("#detectLocation").waitFor({ state: "visible" });
-  return { context, page };
+  return { context, page, getTileRequests: () => tileRequests };
 }
 
 (async () => {
@@ -38,17 +46,8 @@ async function openDashboard(browser, permissions = []) {
     await denied.context.close();
 
     // Allowed permission + blocked tiles: detected location is applied and tile retry is offered.
-    const allowed = await openDashboard(browser, ["geolocation"]);
+    const allowed = await openDashboard(browser, ["geolocation"], true);
     await allowed.context.setGeolocation({ latitude: 28.6139, longitude: 77.2090 });
-    let tileRequests = 0;
-    await allowed.page.route(
-      /^https:\/\/[abc]\.tile\.openstreetmap\.org\/.*/,
-      async (route) => {
-        tileRequests += 1;
-        await route.abort();
-      }
-    );
-
     await allowed.page.waitForFunction(() => typeof window.L !== "undefined", { timeout: 20000 });
     await allowed.page.locator("#detectLocation").click();
     await allowed.page.waitForFunction(() =>
@@ -64,19 +63,11 @@ async function openDashboard(browser, permissions = []) {
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#networkChart").isVisible(), true);
 
-    const requestsBeforeRetry = tileRequests;
+    const requestsBeforeRetry = allowed.getTileRequests();
     await allowed.page.locator("#retryMap").click();
-    await allowed.page.waitForFunction(
-      (previousCount) => window.__mapTileRetryRequests > previousCount,
-      requestsBeforeRetry,
-      { timeout: 15000 }
-    ).catch(async () => {
-      // The route counter lives in this runner; verify the user-facing retry feedback instead.
-      await allowed.page.waitForFunction(() =>
-        /retrying map tiles|tiles could not be loaded/i.test(
-          document.getElementById("mapStatus")?.textContent || ""
-        ), { timeout: 5000 });
-    });
+    await allowed.page.waitForTimeout(1000);
+    assert.ok(allowed.getTileRequests() > requestsBeforeRetry,
+      "Retry should request map tiles again.");
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     await allowed.context.close();
 
