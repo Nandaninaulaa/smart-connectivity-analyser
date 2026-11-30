@@ -97,6 +97,12 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       null,
       "Denied browser permission must not leave a detected location."
     );
+    await denied.page.locator("#saveLocation").click();
+    assert.equal(
+      await denied.page.evaluate(() => localStorage.getItem("savedConnectivityLocations")),
+      null,
+      "The default map center must never be saved as the user's current location."
+    );
     await denied.context.close();
 
     // Real Chromium permission grant + browser-configured test coordinates.
@@ -158,6 +164,29 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
+    assert.equal(
+      await allowed.page.evaluate(() => window.smartConnectivity.getCurrentNetworkData().location.accuracy),
+      35
+    );
+
+    // Refreshing must use the new browser-provided GPS fix, not retain the old marker.
+    await allowed.context.setGeolocation({
+      latitude: 28.6145,
+      longitude: 77.2101,
+      accuracy: 80
+    });
+    await allowed.page.locator("#detectLocation").click();
+    await allowed.page.waitForFunction(() => {
+      const location = window.smartConnectivity.getCurrentNetworkData().location;
+      return location &&
+        location.latitude === 28.6145 &&
+        location.longitude === 77.2101;
+    });
+    await allowed.page.waitForFunction(() =>
+      /28\\.614500, 77\\.210100/.test(
+        document.querySelector(".leaflet-popup-content")?.textContent || ""
+      )
+    );
 
     const requestsBeforeRetry = allowed.getTileRequests();
     await allowed.page.locator("#retryMap").click();
