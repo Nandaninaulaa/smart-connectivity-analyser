@@ -122,18 +122,38 @@ class FinalConnectivityPredictor:
             and self.latest_data_version != self.data_version
         )
 
-    def _load_complete_data(self):
+    def _load_complete_data(self, retention_cutoff=None):
+        """Load all eligible training rows from the database.
+
+        When ``retention_cutoff`` is an ISO 8601 UTC string, records whose
+        canonical UTC timestamp is earlier than the cutoff are excluded so
+        that expired rows do not influence the model even before background
+        deletion completes (issue #126).
+        """
         connection = sqlite3.connect(self.db_path or DB_PATH)
         connection.row_factory = sqlite3.Row
+        # Register canonical_utc so the retention filter can be applied
+        # inside SQLite rather than in Python after the fact.
+        connection.create_function("canonical_utc", 1, to_canonical_utc, deterministic=True)
 
         try:
             try:
-                rows = connection.execute(
-                    f"""
-                    SELECT id, timestamp, {", ".join(FEATURES)}
-                    FROM network_tests
-                    """
-                ).fetchall()
+                if retention_cutoff is not None:
+                    rows = connection.execute(
+                        f"""
+                        SELECT id, timestamp, {", ".join(FEATURES)}
+                        FROM network_tests
+                        WHERE (canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)
+                        """,
+                        (retention_cutoff,),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        f"""
+                        SELECT id, timestamp, {", ".join(FEATURES)}
+                        FROM network_tests
+                        """
+                    ).fetchall()
 
             except sqlite3.OperationalError as error:
                 if (

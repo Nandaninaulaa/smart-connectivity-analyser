@@ -74,34 +74,58 @@ MIN_TRAINING_RECORDS = 50
 # DATABASE
 # ============================================================
 
-def load_network_data():
-    """
-    Load real network measurements from SQLite.
+def load_network_data(retention_cutoff=None):
+    """Load real network measurements from SQLite.
+
+    When ``retention_cutoff`` is an ISO 8601 UTC string, records whose
+    canonical UTC timestamp is earlier than the cutoff are excluded.  This
+    mirrors the read-side filter in ``GET /api/network-history`` so that
+    expired records do not reach the AI models even before background
+    deletion completes (issue #126).
     """
 
     if not DB_PATH.exists():
         return []
 
     connection = sqlite3.connect(DB_PATH)
-
     connection.row_factory = sqlite3.Row
 
-    try:
+    # Register canonical_utc so the retention filter can use it.
+    connection.create_function("canonical_utc", 1, to_canonical_utc, deterministic=True)
 
-        rows = connection.execute(
-            """
-            SELECT
-                id,
-                timestamp,
-                download_mbps,
-                upload_mbps,
-                ping_ms,
-                jitter_ms,
-                packet_loss,
-                connectivity_score
-            FROM network_tests
-            """
-        ).fetchall()
+    try:
+        if retention_cutoff is not None:
+            rows = connection.execute(
+                """
+                SELECT
+                    id,
+                    timestamp,
+                    download_mbps,
+                    upload_mbps,
+                    ping_ms,
+                    jitter_ms,
+                    packet_loss,
+                    connectivity_score
+                FROM network_tests
+                WHERE (canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)
+                """,
+                (retention_cutoff,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT
+                    id,
+                    timestamp,
+                    download_mbps,
+                    upload_mbps,
+                    ping_ms,
+                    jitter_ms,
+                    packet_loss,
+                    connectivity_score
+                FROM network_tests
+                """
+            ).fetchall()
 
         # Order by real UTC instant, then id (issue #39). Stored values
         # may use different formats, so text order is not chronological.

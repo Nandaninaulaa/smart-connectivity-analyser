@@ -301,7 +301,7 @@ def test_anomaly_api_preserves_existing_fields_and_adds_explanation(
     monkeypatch.setattr(
         main,
         "load_network_data",
-        lambda: [{"timestamp": "2026-01-01T00:00:00Z", "values": VALUES}],
+        lambda **_kw: [{"timestamp": "2026-01-01T00:00:00Z", "values": VALUES}],
     )
 
     response = client.get("/api/ai/anomaly")

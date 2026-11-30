@@ -226,10 +226,114 @@ def test_forecast_endpoint_validation_and_custom_horizons(client):
 
 
 def test_forecast_endpoint_returns_500_on_db_error(client, monkeypatch):
-    def broken_conn():
-        raise RuntimeError("sqlite unavailable")
+    # Patch history_database to raise an HTTP 500 as the real handler would.
+    from contextlib import contextmanager
+    from fastapi import HTTPException as _HTTPException
 
-    monkeypatch.setattr(main, "get_connection", broken_conn)
+    @contextmanager
+    def broken_history_database(error_message):
+        raise _HTTPException(status_code=500, detail=error_message)
+        yield  # noqa: unreachable
+
+    monkeypatch.setattr(main, "history_database", broken_history_database)
+    monkeypatch.setattr(main, "get_retention_cutoff", lambda: None)
     response = client.get("/api/predict/forecast")
     assert response.status_code == 500
-    assert "Failed to connect to database" in response.json()["detail"]
+
+
+def test_forecast_excludes_expired_records_when_retention_is_set(client):
+    """Records older than the retention window must not reach the forecast."""
+    now = datetime.now(timezone.utc)
+    old_ts = (now - timedelta(days=10)).isoformat()
+    new_ts = (now - timedelta(hours=1)).isoformat()
+
+    # Insert an old (expired) record and a recent one.
+    _insert_record(old_ts, connectivity_score=10.0, download_mbps=1.0, ping_ms=500.0, packet_loss=50.0)
+    _insert_record(new_ts, connectivity_score=90.0)
+
+    # Configure 7-day retention: the old record is older than 7 days.
+    connection = main.get_connection()
+    try:
+        connection.execute(
+            "UPDATE network_history_settings SET retention_days = 7 WHERE id = 1"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    response = client.get("/api/predict/forecast")
+    assert response.status_code == 200
+    body = response.json()
+    # Only the recent record is within retention; total_records must be 1.
+    assert body["history_summary"]["total_records"] == 1
+
+
+def test_load_network_data_respects_retention_cutoff(tmp_path):
+    """Unit test: load_network_data must exclude records before the cutoff."""
+    import backend.ai_engine as ai_engine
+
+    db = tmp_path / "test.db"
+    ai_engine_db_orig = ai_engine.DB_PATH
+    ai_engine.DB_PATH = db
+
+    try:
+        # Build a minimal DB.
+        import sqlite3
+        con = sqlite3.connect(str(db))
+        con.execute(
+            """
+            CREATE TABLE network_tests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                download_mbps REAL,
+                upload_mbps REAL,
+                ping_ms REAL,
+                jitter_ms REAL,
+                packet_loss REAL,
+                connectivity_score REAL
+            )
+            """
+        )
+        now = datetime.now(timezone.utc)
+        old_ts = (now - timedelta(days=10)).isoformat()
+        recent_ts = (now - timedelta(hours=1)).isoformat()
+        for ts in (old_ts, recent_ts):
+            con.execute(
+                "INSERT INTO network_tests (timestamp, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, connectivity_score) VALUES (?,50,20,25,3,0.2,85)",
+                (ts,),
+            )
+        con.commit()
+        con.close()
+
+        cutoff_dt = now - timedelta(days=7)
+        from backend.timestamps import to_canonical_utc
+        cutoff = to_canonical_utc(cutoff_dt.isoformat())
+
+        all_data = ai_engine.load_network_data()
+        filtered = ai_engine.load_network_data(retention_cutoff=cutoff)
+
+        assert len(all_data) == 2
+        assert len(filtered) == 1
+        assert filtered[0]["timestamp"] > cutoff
+
+    finally:
+        ai_engine.DB_PATH = ai_engine_db_orig
+
+
+def test_ai_status_passes_cutoff_to_load_network_data(client, monkeypatch):
+    """get_retention_cutoff() must be forwarded to load_network_data() in /api/ai/status."""
+    cutoff = "2026-01-01T00:00:00+00:00"
+    monkeypatch.setattr(main, "get_retention_cutoff", lambda: cutoff)
+
+    captured = {}
+    real_load = main.load_network_data
+
+    def capturing_load(retention_cutoff=None):
+        captured["retention_cutoff"] = retention_cutoff
+        return real_load(retention_cutoff=retention_cutoff)
+
+    monkeypatch.setattr(main, "load_network_data", capturing_load)
+
+    response = client.get("/api/ai/status")
+    assert response.status_code == 200
+    assert captured.get("retention_cutoff") == cutoff

@@ -502,7 +502,7 @@ def test_saved_artifacts_are_consistent(records, artifact_dir):
 def test_train_anomaly_model_saves_calibrated_artifacts(
     records, artifact_dir, monkeypatch
 ):
-    monkeypatch.setattr(ai_engine, "load_network_data", lambda: records)
+    monkeypatch.setattr(ai_engine, "load_network_data", lambda **_kw: records)
     monkeypatch.setattr(ai_engine, "ANOMALY_ARTIFACT_DIR", artifact_dir)
 
     result = ai_engine.train_anomaly_model(epochs=2)
@@ -544,7 +544,7 @@ def isolated_main(monkeypatch, artifact_dir, legacy_paths, records):
     monkeypatch.setattr(main, "AI_ANOMALY_MODEL_PATH", legacy_paths["model"])
     monkeypatch.setattr(main, "AI_SCALER_PATH", legacy_paths["scaler"])
     monkeypatch.setattr(main, "AI_CALIBRATION_PATH", legacy_paths["calibration"])
-    monkeypatch.setattr(main, "load_network_data", lambda: records)
+    monkeypatch.setattr(main, "load_network_data", lambda **_kw: records)
     return artifact_dir
 
 
@@ -969,7 +969,7 @@ def test_evaluation_loader_orders_by_real_utc_instant(tmp_path, monkeypatch):
 def test_cli_writes_report_without_touching_models(
     records, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(ai_engine, "load_network_data", lambda: records)
+    monkeypatch.setattr(ai_engine, "load_network_data", lambda **_kw: records)
     report_path = tmp_path / "report.json"
 
     code = calibrate_anomaly.main(
@@ -984,7 +984,7 @@ def test_cli_writes_report_without_touching_models(
 
 
 def test_cli_reports_insufficient_data(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(ai_engine, "load_network_data", lambda: make_records(20))
+    monkeypatch.setattr(ai_engine, "load_network_data", lambda **_kw: make_records(20))
 
     assert calibrate_anomaly.main(["--report", str(tmp_path / "r.json")]) == 1
     assert "Insufficient data" in capsys.readouterr().out
