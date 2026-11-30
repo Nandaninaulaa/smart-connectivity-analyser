@@ -20,4 +20,5 @@ test("dashboard empty, API error, populated history, and AI fallback behave corr
       "Browser behavior scenarios failed."
   );
   assert.match(result.stdout, /All four Issue #5 browser scenarios passed/);
+  assert.match(result.stdout, /Issue #79 browser scenario passed/);
 });

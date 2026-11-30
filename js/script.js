@@ -26,6 +26,8 @@ let networkChart = null;
 let forecastChart = null;
 let latestForecastData = null;
 let connectivityMap = null;
+let connectivityTileLayer = null;
+let mapTileLoadFailed = false;
 let userMarker = null;
 let savedMarkers = [];
 let sessionTimer = null;
@@ -35,6 +37,7 @@ let lastCompletedDiagnostic = null;
 let downtimeSeconds = 0;
 let currentLocation = null;
 let sessionTests = [];
+let selectedHistoryIds = new Set();
 let savedLocations = [];
 let metricsRestoredFromHistory = false;
 let offlineClearedMetrics = false;
@@ -203,6 +206,7 @@ async function initializeApplication() {
     loadSavedLocations();
 
     await loadNetworkHistory();
+    await loadHistoryRetentionPolicy();
 
     updateDashboard();
     updateApplicationReadiness();
@@ -233,6 +237,40 @@ function setupButtons() {
        exportDiagnosticToJSON
     );
 
+    $("historyRetention")?.addEventListener("change", (event) => {
+        void updateHistoryRetentionPolicy(event.target.value);
+    });
+
+    $("selectAllHistoryRecords")?.addEventListener("change", (event) => {
+        selectedHistoryIds.clear();
+        if (event.target.checked) {
+            sessionTests.forEach((item) => {
+                if (Number.isSafeInteger(item.id) && item.id > 0) {
+                    selectedHistoryIds.add(item.id);
+                }
+            });
+        }
+        renderHistoryRecords(sessionTests);
+    });
+
+    $("historyRecordsList")?.addEventListener("change", (event) => {
+        const checkbox = event.target.closest?.("input[data-history-id]");
+        if (!checkbox) return;
+        const id = Number(checkbox.dataset.historyId);
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        if (checkbox.checked) selectedHistoryIds.add(id);
+        else selectedHistoryIds.delete(id);
+        updateHistorySelectionControls();
+    });
+
+    $("deleteSelectedHistory")?.addEventListener("click", () => {
+        void deleteSelectedHistoryRecords();
+    });
+
+    $("deleteAllHistory")?.addEventListener("click", () => {
+        void deleteAllNetworkHistory();
+    });
+
     $("historyRange")?.addEventListener("change", (event) => {
         loadNetworkHistory(event.target.value);
     });
@@ -257,6 +295,8 @@ function setupButtons() {
         "click",
         detectLocation
     );
+
+    $("retryMap")?.addEventListener("click", retryMapLoading);
 
     $("saveLocation")?.addEventListener(
         "click",
@@ -518,31 +558,71 @@ function detectNetworkType() {
    MAP - OPENSTREETMAP
    ========================================================= */
 
+function setMapStatus(message, canRetry = false) {
+    setText("mapStatus", message);
+    const retryButton = $("retryMap");
+    if (retryButton) retryButton.hidden = !canRetry;
+}
+
+function clearCurrentLocation() {
+    currentLocation = null;
+
+    if (connectivityMap && userMarker) {
+        try {
+            connectivityMap.removeLayer(userMarker);
+        } catch (error) {
+            console.warn("Could not remove the previous location marker:", error);
+        }
+    }
+
+    userMarker = null;
+}
+
+function applyCurrentLocationToMap() {
+    if (!currentLocation || !connectivityMap || typeof L === "undefined") {
+        return false;
+    }
+
+    const { latitude, longitude } = currentLocation;
+    const point = [latitude, longitude];
+
+    try {
+        connectivityMap.setView(point, 14);
+
+        if (userMarker) {
+            userMarker.setLatLng(point);
+        } else {
+            userMarker = L.marker(point).addTo(connectivityMap);
+        }
+
+        userMarker.bindPopup("Your approximate current area").openPopup();
+        setText("locationResult", "Location detected. The map is centered on your approximate area.");
+        return true;
+    } catch (error) {
+        console.warn("Could not apply the detected location to the map:", error);
+        setText("locationResult", "Location detected, but the map could not be updated. Retry the map.");
+        setMapStatus("The map could not display your detected location. Please retry.", true);
+        return false;
+    }
+}
+
 function initializeMap() {
     const mapElement = $("connectivityMap");
 
     if (!mapElement) {
         console.warn("Map container not found.");
-        return;
+        return false;
     }
 
     if (typeof L === "undefined") {
         console.error("Leaflet is not loaded.");
-
-        setText(
-            "locationResult",
-            "The map could not load. Check your internet connection and refresh the page."
-        );
-
-        return;
+        setMapStatus("The connectivity map is unavailable because the map library did not load. Your other dashboard features are still available.", true);
+        return false;
     }
 
     if (connectivityMap) {
-        setTimeout(() => {
-            connectivityMap.invalidateSize(true);
-        }, 150);
-
-        return;
+        setTimeout(() => connectivityMap?.invalidateSize(true), 150);
+        return applyCurrentLocationToMap();
     }
 
     try {
@@ -551,7 +631,7 @@ function initializeMap() {
             scrollWheelZoom: true
         }).setView([19.0760, 72.8777], 12);
 
-        const tileLayer = L.tileLayer(
+        connectivityTileLayer = L.tileLayer(
             "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
             {
                 minZoom: 1,
@@ -561,33 +641,69 @@ function initializeMap() {
             }
         );
 
-        tileLayer.on("tileerror", (event) => {
-            console.warn("OpenStreetMap tile error:", event);
-
-            setText(
-                "locationResult",
-                "Map tiles could not load. Check your connection."
-            );
+        connectivityTileLayer.on("tileerror", () => {
+            mapTileLoadFailed = true;
+            console.warn("OpenStreetMap tile failed to load.");
+            setMapStatus("Some map tiles could not be loaded. Check your connection and retry.", true);
         });
 
-        tileLayer.addTo(connectivityMap);
+        connectivityTileLayer.on("load", () => {
+            if (!mapTileLoadFailed) {
+                setMapStatus(currentLocation
+                    ? "Map ready. Your detected area is shown approximately."
+                    : "Map ready. Detect your location to center the map.", false);
+            }
+        });
+
+        connectivityTileLayer.addTo(connectivityMap);
 
         connectivityMap.whenReady(() => {
-            setTimeout(() => {
-                connectivityMap?.invalidateSize(true);
-            }, 250);
+            setTimeout(() => connectivityMap?.invalidateSize(true), 250);
         });
 
+        mapTileLoadFailed = false;
+        const locationApplied = applyCurrentLocationToMap();
+        if (!locationApplied) {
+            setMapStatus("Map ready. Detect your location to center the map.", false);
+        }
         console.log("OpenStreetMap initialized.");
-
+        return true;
     } catch (error) {
         console.error("Map initialization failed:", error);
-
-        setText(
-            "locationResult",
-            "The map could not be started. Refresh the page to try again."
-        );
+        try {
+            connectivityMap?.remove();
+        } catch (_) {
+            // Cleanup is best-effort; map errors must not affect the dashboard.
+        }
+        connectivityMap = null;
+        connectivityTileLayer = null;
+        userMarker = null;
+        setMapStatus("The connectivity map could not be started. You can retry without refreshing the dashboard.", true);
+        return false;
     }
+}
+
+function retryMapLoading() {
+    if (connectivityTileLayer && connectivityMap) {
+        mapTileLoadFailed = false;
+        setMapStatus("Retrying map tiles…", false);
+        connectivityTileLayer.redraw();
+        applyCurrentLocationToMap();
+        return;
+    }
+
+    if (connectivityMap) {
+        try {
+            connectivityMap.remove();
+        } catch (_) {
+            // Reinitialization should still be attempted.
+        }
+        connectivityMap = null;
+        connectivityTileLayer = null;
+        userMarker = null;
+    }
+
+    initializeMap();
 }
 
 function ensureMapReady() {
@@ -672,92 +788,98 @@ function checkBrowserCapabilities() {
     }
 }
 
+function getLocationErrorMessage(error) {
+    switch (Number(error?.code)) {
+        case 1:
+            return "Location permission was denied. Allow location access in your browser settings, then retry.";
+        case 2:
+            return "Your location is currently unavailable. Check your device location settings and try again.";
+        case 3:
+            return "The location request timed out. Check your signal and retry.";
+        default:
+            return "We couldn't determine your location. Please try again.";
+    }
+}
+
 function detectLocation(geolocation = typeof navigator !== "undefined" ? navigator.geolocation : null) {
+    const detectButton = $("detectLocation");
+    const setDetectButtonLabel = (label) => {
+        if (detectButton && typeof detectButton.setAttribute === "function") {
+            detectButton.setAttribute("aria-label", label);
+            detectButton.setAttribute("title", label);
+        }
+    };
+
     if (!geolocation || typeof geolocation.getCurrentPosition !== "function") {
-        showToast("Geolocation is not supported.");
-
-        setText(
-            "locationResult",
-            "Geolocation is not supported by this browser."
-        );
-        setText(
-            "geolocationCapability",
-            "Location detection is unavailable because this browser does not support geolocation."
-        );
-
+        const message = "Location detection is not supported by this browser. The map and other dashboard features remain available.";
+        clearCurrentLocation();
+        setText("locationResult", message);
+        setText("geolocationCapability", "Location detection is unavailable because this browser does not support geolocation.");
+        setDetectButtonLabel("Retry Location Detection");
+        showToast("Location detection is not supported.");
         return;
     }
 
-    setText(
-        "locationResult",
-        "Detecting your current location..."
-    );
+    setText("locationResult", "Requesting your location…");
+    setDetectButtonLabel("Detecting Location…");
 
-    geolocation.getCurrentPosition(
-        (position) => {
-            const latitude = position.coords.latitude;
-            const longitude = position.coords.longitude;
-            const accuracy = position.coords.accuracy;
+    const handleSuccess = (position) => {
+        const latitude = Number(position?.coords?.latitude);
+        const longitude = Number(position?.coords?.longitude);
+        const accuracy = Number(position?.coords?.accuracy);
 
-            currentLocation = {
-                latitude,
-                longitude,
-                accuracy,
-                timestamp: position.timestamp
-            };
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+            latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+            clearCurrentLocation();
+            setText("locationResult", "Your device returned invalid location data. The previous location was cleared. Please retry.");
+            setDetectButtonLabel("Retry Location Detection");
+            showToast("Invalid location data. Please try again.");
+            return;
+        }
 
-            ensureMapReady();
+        currentLocation = {
+            latitude,
+            longitude,
+            accuracy: Number.isFinite(accuracy) ? accuracy : null,
+            timestamp: position.timestamp
+        };
 
-            if (connectivityMap && typeof L !== "undefined") {
-                const point = [latitude, longitude];
+        ensureMapReady();
+        const locationApplied = applyCurrentLocationToMap();
 
-                connectivityMap.setView(point, 16);
+        if (!locationApplied) {
+            setText("locationResult", "Location detected, but the map is unavailable. Retry the map to show your approximate area.");
+            setMapStatus("Your location is saved for this session. Retry the map when the map service is available.", true);
+        }
 
-                if (userMarker) {
-                    userMarker.setLatLng(point);
-                } else {
-                    userMarker = L.marker(point).addTo(connectivityMap);
-                }
+        setDetectButtonLabel("Detect Location");
+        showToast(locationApplied
+            ? "Location detected successfully."
+            : "Location detected. Map display is unavailable.");
+    };
 
-                userMarker
-                    .bindPopup("Your Current Location")
-                    .openPopup();
-            }
+    const handleError = (error) => {
+        const message = getLocationErrorMessage(error);
+        clearCurrentLocation();
+        setText("locationResult", message);
+        setDetectButtonLabel("Retry Location Detection");
 
-            setText(
-                "locationResult",
-                `Location detected: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)} m)`
-            );
+        if (Number(error?.code) === 1) {
+            setText("geolocationCapability", "Location permission is blocked. Allow access in your browser site settings, then retry.");
+        }
 
-            showToast("Location detected successfully.");
-        },
+        showToast(message);
+    };
 
-        (error) => {
-            let message = "Unable to detect location.";
-
-            if (error.code === 1) {
-                message =
-                    "Location permission denied. Allow location access in your browser.";
-                setText(
-                    "geolocationCapability",
-                    "Location permission is blocked. Allow location access in browser site settings to use location detection."
-                );
-            } else if (error.code === 2) {
-                message = "Location information is unavailable.";
-            } else if (error.code === 3) {
-                message = "Location request timed out. Try again.";
-            }
-
-            setText("locationResult", message);
-            showToast(message);
-        },
-
-        {
+    try {
+        geolocation.getCurrentPosition(handleSuccess, handleError, {
             enableHighAccuracy: true,
             timeout: 20000,
             maximumAge: 0
-        }
-    );
+        });
+    } catch (error) {
+        handleError(error);
+    }
 }
 
 function saveLocation() {
@@ -1162,6 +1284,13 @@ function applyHistoryMetricFilter(selectedMetric = "all") {
 
 function normalizeHistoryItem(item = {}) {
     return {
+        id:
+            item.id !== undefined && item.id !== null && Number.isSafeInteger(Number(item.id))
+                ? Number(item.id)
+                : null,
+
+        network_type: item.network_type || item.networkType || "Unknown",
+
         timestamp:
             item.timestamp ||
             item.created_at ||
@@ -1334,6 +1463,248 @@ function setHistoryFilterMessage(message, isError = false) {
 }
 
 
+function setHistoryRetentionMessage(message, isError = false) {
+    const element = $("historyRetentionMessage");
+    if (!element) return;
+    element.textContent = message;
+    element.classList.toggle("is-error", isError);
+}
+
+function updateHistorySelectionControls() {
+    const selectableIds = sessionTests
+        .map((item) => item.id)
+        .filter((id) => Number.isSafeInteger(id) && id > 0);
+    const selectedCount = selectableIds.filter((id) => selectedHistoryIds.has(id)).length;
+    const count = $("selectedHistoryCount");
+    const deleteButton = $("deleteSelectedHistory");
+    const selectAll = $("selectAllHistoryRecords");
+
+    if (count) count.textContent = `${selectedCount} selected`;
+    if (deleteButton) deleteButton.disabled = selectedCount === 0;
+    if (selectAll) {
+        selectAll.checked = selectableIds.length > 0 && selectedCount === selectableIds.length;
+        selectAll.indeterminate = selectedCount > 0 && selectedCount < selectableIds.length;
+    }
+}
+
+function renderHistoryRecords(records = sessionTests) {
+    const container = $("historyRecordsList");
+    // Existing Node tests use deliberately small DOM stubs. The selectable
+    // list is optional outside the real page, so skip rendering when the
+    // host does not implement the DOM methods this widget needs.
+    if (
+        !container ||
+        typeof container.replaceChildren !== "function" ||
+        typeof document === "undefined" ||
+        typeof document.createElement !== "function"
+    ) {
+        updateHistorySelectionControls();
+        return;
+    }
+    container.replaceChildren();
+
+    const visibleRecords = (records || []).filter(
+        (item) => Number.isSafeInteger(item.id) && item.id > 0
+    );
+
+    if (!visibleRecords.length) {
+        const empty = document.createElement("p");
+        empty.className = "text-xs text-slate-500 py-2";
+        empty.textContent = "No records in the current history view.";
+        container.appendChild(empty);
+        updateHistorySelectionControls();
+        return;
+    }
+
+    visibleRecords.slice().reverse().forEach((item) => {
+        const row = document.createElement("label");
+        row.className = "flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/55 px-3 py-2.5 text-xs cursor-pointer hover:bg-white/80";
+
+        const left = document.createElement("span");
+        left.className = "flex items-start gap-2.5 min-w-0";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.historyId = String(item.id);
+        checkbox.checked = selectedHistoryIds.has(item.id);
+        checkbox.className = "mt-0.5 rounded border-slate-300";
+        checkbox.setAttribute("aria-label", `Select history record ${item.id}`);
+
+        const details = document.createElement("span");
+        details.className = "min-w-0";
+        const time = document.createElement("strong");
+        time.className = "block text-slate-700";
+        time.textContent = new Date(item.timestamp).toLocaleString();
+        const network = document.createElement("span");
+        network.className = "block text-slate-500";
+        network.textContent = item.network_type || "Unknown network";
+        details.append(time, network);
+        left.append(checkbox, details);
+
+        const metrics = document.createElement("span");
+        metrics.className = "font-semibold text-slate-600 sm:text-right";
+        const download = item.download_mbps == null ? "—" : `${Number(item.download_mbps).toFixed(1)} Mbps`;
+        const ping = item.ping == null ? "—" : `${Number(item.ping).toFixed(0)} ms`;
+        const score = item.connectivity_score == null ? "—" : `${Number(item.connectivity_score).toFixed(0)} score`;
+        metrics.textContent = `Down ${download} · Ping ${ping} · ${score}`;
+
+        row.append(left, metrics);
+        container.appendChild(row);
+    });
+
+    updateHistorySelectionControls();
+}
+
+async function readHistoryApiError(response, fallback) {
+    try {
+        const body = await response.json();
+        return body.detail || body.message || fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+async function loadHistoryRetentionPolicy() {
+    const select = $("historyRetention");
+    if (!select) return;
+
+    try {
+        const response = await fetch(`${API_BASE}/network-history/retention`, {
+            method: "GET",
+            cache: "no-store"
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `Retention API returned ${response.status}`));
+        }
+        const policy = await response.json();
+        const selectedValue = policy.retention_days == null ? "" : String(policy.retention_days);
+        if (
+            selectedValue !== "" &&
+            !Array.from(select.options).some((option) => option.value === selectedValue)
+        ) {
+            const customOption = document.createElement("option");
+            customOption.value = selectedValue;
+            customOption.textContent = `${selectedValue} days (custom)`;
+            select.appendChild(customOption);
+        }
+        select.value = selectedValue;
+        setHistoryRetentionMessage(
+            policy.retention_days == null
+                ? "History is kept until you delete it."
+                : `Only the most recent ${policy.retention_days} days are retained in local SQLite.`
+        );
+    } catch (error) {
+        setHistoryRetentionMessage(error.message || "Could not load retention settings.", true);
+    }
+}
+
+async function updateHistoryRetentionPolicy(value) {
+    const retentionDays = value === "" ? null : Number(value);
+    if (retentionDays !== null && (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650)) {
+        setHistoryRetentionMessage("Choose a valid retention period.", true);
+        await loadHistoryRetentionPolicy();
+        return;
+    }
+
+    if (retentionDays !== null) {
+        const confirmed = window.confirm(
+            `Keep local network history for ${retentionDays} days? Older records may be permanently deleted from this device's SQLite database. Downloaded exports and external copies are not removed.`
+        );
+        if (!confirmed) {
+            await loadHistoryRetentionPolicy();
+            return;
+        }
+    }
+
+    const select = $("historyRetention");
+    if (select) select.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/network-history/retention`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ retention_days: retentionDays })
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `Retention update failed (${response.status})`));
+        }
+        const result = await response.json();
+        setHistoryRetentionMessage(
+            result.cleanup_scheduled
+                ? `Retention saved. Removed ${result.deleted_count} expired record(s); more cleanup is scheduled in bounded background batches.`
+                : `Retention saved. Removed ${result.deleted_count} expired local record(s).`
+        );
+        await loadNetworkHistory();
+    } catch (error) {
+        setHistoryRetentionMessage(error.message || "Could not update retention settings.", true);
+        await loadHistoryRetentionPolicy();
+    } finally {
+        if (select) select.disabled = false;
+    }
+}
+
+async function deleteSelectedHistoryRecords() {
+    const ids = Array.from(selectedHistoryIds).filter(
+        (id) => Number.isSafeInteger(id) && id > 0
+    );
+    if (!ids.length) return;
+
+    const confirmed = window.confirm(
+        `Permanently delete ${ids.length} selected record(s) from this device's local SQLite database? This does not delete downloaded CSV exports, backups, or copies sent elsewhere.`
+    );
+    if (!confirmed) return;
+
+    const button = $("deleteSelectedHistory");
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/network-history/selected`, {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids })
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `Selected deletion failed (${response.status})`));
+        }
+        const result = await response.json();
+        selectedHistoryIds.clear();
+        await loadNetworkHistory();
+        setHistoryFilterMessage(
+            `Deleted ${result.deleted_count} record(s) from local SQLite. Existing exports and external copies are unchanged.`
+        );
+    } catch (error) {
+        setHistoryFilterMessage(error.message || "Could not delete selected history.", true);
+        updateHistorySelectionControls();
+    }
+}
+
+async function deleteAllNetworkHistory() {
+    const confirmed = window.confirm(
+        "Permanently delete all saved network history from this device's local SQLite database? Downloaded CSV exports, backups, and copies sent elsewhere are not deleted."
+    );
+    if (!confirmed) return;
+
+    const button = $("deleteAllHistory");
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/network-history`, {
+            method: "DELETE"
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `History deletion failed (${response.status})`));
+        }
+        const result = await response.json();
+        selectedHistoryIds.clear();
+        await loadNetworkHistory();
+        setHistoryFilterMessage(
+            `Deleted ${result.deleted_count} record(s) from local SQLite. Existing exports and external copies are unchanged.`
+        );
+    } catch (error) {
+        setHistoryFilterMessage(error.message || "Could not delete local history.", true);
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+
 function resetNetworkHistoryFilters() {
     const filterIds = [
         "historyStartDate",
@@ -1441,6 +1812,8 @@ async function loadNetworkHistory(range = null) {
             .filter((item) =>
                 Number.isFinite(Date.parse(item.timestamp))
             );
+        selectedHistoryIds.clear();
+        renderHistoryRecords(sessionTests);
 
         if (sessionTests.length === 0) {
             updateHistoryChart([], "all");
@@ -1515,6 +1888,8 @@ async function loadNetworkHistory(range = null) {
         );
 
         sessionTests = [];
+        selectedHistoryIds.clear();
+        renderHistoryRecords([]);
 
         updateHistoryChart([], "all");
 
@@ -2056,31 +2431,57 @@ async function startNetworkTest() {
             longitude: currentLocation?.longitude ?? null
         };
 
-        sessionTests.push(normalizeHistoryItem(entry));
+        // Do not add a measurement to visible history until SQLite confirms
+        // that the backend committed it.
+        let historySaved = outcome?.state === "error";
 
-        updateHistoryChart(sessionTests);
-        updateSessionStatistics();
-        // Do not save an empty record when every check failed.
         if (outcome?.state !== "error") {
-            await saveNetworkTest(entry);
+            const savedId = await saveNetworkTest(entry);
 
-            preserveLastCompletedDiagnostic(
-                outcome,
-                currentMetrics,
-                lastTestTime
-            );
+            if (savedId !== null) {
+                historySaved = true;
 
-            await loadConnectivityForecast();
-     }
+                const localHistoryItem = normalizeHistoryItem({
+                    ...entry,
+                    id: savedId
+                });
 
-        setText("testMessage", describeOutcome(profile, outcome));
+                sessionTests.push(localHistoryItem);
+
+                updateHistoryChart(sessionTests);
+                updateSessionStatistics();
+
+                // Reload from the API so expired or deleted records cannot
+                // linger in the history UI or appear in CSV exports.
+                await loadNetworkHistory();
+                await loadConnectivityForecast();
+            }
+        }
+
+        preserveLastCompletedDiagnostic(
+            outcome,
+            currentMetrics,
+            lastTestTime
+        );
+
+        const outcomeMessage = describeOutcome(profile, outcome);
+        setText(
+            "testMessage",
+            outcome?.state !== "error" && !historySaved
+                ? `${outcomeMessage} The diagnostic completed, but it could not be saved to local history. Check that the backend is running and try again.`
+                : outcomeMessage
+        );
 
         showToast(
             outcome?.state === "partial"
-                ? "Test finished with some failed checks."
+                ? historySaved
+                    ? "Test finished with some failed checks and was saved."
+                    : "Test finished, but its history could not be saved."
                 : outcome?.state === "error"
                     ? "Diagnostic failed."
-                    : "Network test completed."
+                    : historySaved
+                        ? "Network test completed and saved to history."
+                        : "Network test completed, but history could not be saved."
         );
         
 
@@ -4111,33 +4512,40 @@ async function saveNetworkTest(testData) {
             `${API_BASE}/network-test`,
             {
                 method: "POST",
-
                 headers: {
                     "Content-Type": "application/json"
                 },
-
                 body: JSON.stringify(testData)
             }
         );
 
-        if (response.ok) {
-            console.log("Network test saved to backend.");
-            return;
+        const result = await response.json().catch(() => null);
+
+        if (!response.ok) {
+            throw new Error(
+                result?.detail ||
+                result?.message ||
+                `Network history API returned ${response.status}`
+            );
         }
 
-        console.warn(
-            "POST /network-test returned:",
-            response.status
-        );
+        if (
+            !result ||
+            result.status !== "success" ||
+            !Number.isSafeInteger(result.id) ||
+            result.id <= 0
+        ) {
+            throw new Error(
+                "The backend did not confirm that the history record was saved."
+            );
+        }
 
+        console.log("Network test saved:", result.id);
+        return result.id;
     } catch (error) {
-        console.warn(
-            "Could not save network test:",
-            error.message
-        );
+        console.warn("Could not save network test:", error.message);
+        return null;
     }
-
-
 }
 function exportDiagnosticToJSON() {
     if (!lastCompletedDiagnostic) {
@@ -4439,6 +4847,11 @@ const smartConnectivity = {
     checkBackendHealth,
     loadNetworkHistory,
     detectLocation,
+    getLocationErrorMessage,
+    initializeMap,
+    retryMapLoading,
+    applyCurrentLocationToMap,
+    clearCurrentLocation,
     checkBrowserCapabilities,
     checkStorageCapability,
     saveLocation,
@@ -4500,6 +4913,9 @@ if (typeof window !== "undefined") {
     window.normalizeHistoryItem =
         normalizeHistoryItem;
 
+    window.renderHistoryRecords =
+        renderHistoryRecords;
+
     window.METRIC_UNITS = METRIC_UNITS;
 
     window.resolveNetworkType =
@@ -4527,6 +4943,7 @@ if (typeof module !== "undefined" && module.exports) {
         formatDiagnosticProgress,
         buildNetworkQualityStreamUrl,
         buildNetworkQualityJsonUrl,
+        saveNetworkTest,
         requestNetworkQualityWithProgress,
         evaluateProfileResult,
         loadDiagnosticProfiles,
@@ -4548,11 +4965,16 @@ if (typeof module !== "undefined" && module.exports) {
         formatAnomalyMetric,
         loadNetworkHistory,
         normalizeHistoryItem,
+        renderHistoryRecords,
+        updateHistorySelectionControls,
         buildDiagnosticJSON,
         exportDiagnosticToJSON,
         applyHistoryMetricFilter,
         smartConnectivity,
         detectLocation,
+        getLocationErrorMessage,
+        initializeMap,
+        retryMapLoading,
         checkBrowserCapabilities,
         checkStorageCapability,
         resolveNetworkType,

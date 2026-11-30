@@ -7,6 +7,7 @@ const {
     formatDiagnosticProgress,
     buildNetworkQualityStreamUrl,
     buildNetworkQualityJsonUrl,
+    saveNetworkTest,
     requestNetworkQualityWithProgress
 } = require("../js/script.js");
 
@@ -160,4 +161,82 @@ test("browsers without EventSource use the legacy JSON result flow", async () =>
 
     assert.deepEqual(result, { ping_ms: 8 });
     assert.equal(requestedUrl, "http://127.0.0.1:8000/api/network-quality?profile=quick");
+});
+
+
+test("network history save returns the committed record ID", async () => {
+    const originalFetch = global.fetch;
+    global.fetch = async (url, options) => {
+        assert.match(url, /\/network-test$/);
+        assert.equal(options.method, "POST");
+        return {
+            ok: true,
+            json: async () => ({ status: "success", id: 42 })
+        };
+    };
+
+    try {
+        const savedId = await saveNetworkTest({ ping_ms: 18 });
+        assert.equal(savedId, 42);
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
+test("network history save returns null when the API rejects the write", async () => {
+    const originalFetch = global.fetch;
+    const originalError = console.error;
+    global.fetch = async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ detail: "Could not save the network test." })
+    });
+    console.error = () => {};
+
+    try {
+        assert.equal(await saveNetworkTest({ ping_ms: 18 }), null);
+    } finally {
+        global.fetch = originalFetch;
+        console.error = originalError;
+    }
+});
+
+
+test("network history save rejects missing and invalid record IDs", async (t) => {
+    const originalFetch = global.fetch;
+    const originalError = console.error;
+    console.error = () => {};
+
+    const invalidIds = [
+        ["missing", undefined],
+        ["null", null],
+        ["empty string", ""],
+        ["numeric string", "42"],
+        ["zero", 0],
+        ["negative", -1],
+        ["fractional", 1.5],
+        ["unsafe integer", Number.MAX_SAFE_INTEGER + 1]
+    ];
+
+    try {
+        for (const [label, id] of invalidIds) {
+            await t.test(label, async () => {
+                global.fetch = async () => ({
+                    ok: true,
+                    json: async () => ({
+                        status: "success",
+                        ...(id === undefined ? {} : { id })
+                    })
+                });
+
+                assert.equal(
+                    await saveNetworkTest({ ping_ms: 18 }),
+                    null
+                );
+            });
+        }
+    } finally {
+        global.fetch = originalFetch;
+        console.error = originalError;
+    }
 });
