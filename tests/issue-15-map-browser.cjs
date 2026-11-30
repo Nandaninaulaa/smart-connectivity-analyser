@@ -76,7 +76,7 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
 
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
-    assert.equal(await allowed.page.locator("#networkChart").isVisible(), true);
+    assert.equal(await allowed.page.locator("#status").isVisible(), true);
 
     const requestsBeforeRetry = allowed.getTileRequests();
     await allowed.page.locator("#retryMap").click();
