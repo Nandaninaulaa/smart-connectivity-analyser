@@ -35,12 +35,17 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
   try {
     // Denied permission: the location message is clear and the rest of the dashboard stays usable.
     const denied = await openDashboard(browser);
-    await denied.context.grantPermissions([], { origin: BASE });
+    const deniedCdp = await denied.context.newCDPSession(denied.page);
+    await deniedCdp.send("Browser.setPermission", {
+      permission: { name: "geolocation" },
+      setting: "denied",
+      origin: BASE
+    });
     await denied.page.locator("#detectLocation").click();
     await denied.page.waitForFunction(() =>
-      /permission was denied|couldn't determine your location/i.test(
+      /permission was denied/i.test(
         document.getElementById("locationResult")?.textContent || ""
-      ), { timeout: 15000 });
+      ), undefined, { timeout: 15000 });
     assert.equal(await denied.page.locator("#startTest").isVisible(), true);
     assert.equal(await denied.page.locator("#connectivityMap").isVisible(), true);
     await denied.context.close();
@@ -48,16 +53,16 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
     // Allowed permission + blocked tiles: detected location is applied and tile retry is offered.
     const allowed = await openDashboard(browser, ["geolocation"], true);
     await allowed.context.setGeolocation({ latitude: 28.6139, longitude: 77.2090 });
-    await allowed.page.waitForFunction(() => typeof window.L !== "undefined", { timeout: 20000 });
+    await allowed.page.waitForFunction(() => typeof window.L !== "undefined", undefined, { timeout: 20000 });
     await allowed.page.locator("#detectLocation").click();
     await allowed.page.waitForFunction(() =>
       /map is centered on your approximate area/i.test(
         document.getElementById("locationResult")?.textContent || ""
-      ), { timeout: 15000 });
+      ), undefined, { timeout: 15000 });
     await allowed.page.waitForFunction(() =>
       /tiles could not be loaded/i.test(
         document.getElementById("mapStatus")?.textContent || ""
-      ), { timeout: 20000 });
+      ), undefined, { timeout: 20000 });
 
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
