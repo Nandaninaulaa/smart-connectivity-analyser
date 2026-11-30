@@ -608,8 +608,8 @@ function formatLocationAccuracy(accuracy) {
     if (accuracy === null || accuracy === undefined || accuracy === "") return "unknown";
     const value = Number(accuracy);
     if (!Number.isFinite(value) || value < 0) return "unknown";
-    if (value >= 1000) return \`±\${(value / 1000).toFixed(1)} km\`;
-    return \`±\${Math.round(value)} m\`;
+    if (value >= 1000) return `±${(value / 1000).toFixed(1)} km`;
+    return `±${Math.round(value)} m`;
 }
 
 function applyCurrentLocationToMap() {
@@ -633,7 +633,7 @@ function applyCurrentLocationToMap() {
 
         userMarker
             .bindPopup(
-                \`<b>Your detected location</b><br>\${latitude.toFixed(6)}, \${longitude.toFixed(6)}<br>Accuracy: \${accuracyText}\`
+                `<b>Your detected location</b><br>${latitude.toFixed(6)}, ${longitude.toFixed(6)}<br>Accuracy: ${accuracyText}`
             )
             .openPopup();
 
@@ -658,8 +658,8 @@ function applyCurrentLocationToMap() {
         setText(
             "locationResult",
             lowAccuracy
-                ? \`Location detected: \${latitude.toFixed(6)}, \${longitude.toFixed(6)} (\${accuracyText}). Accuracy is low; move outdoors or retry for a better GPS fix.\`
-                : \`Location detected: \${latitude.toFixed(6)}, \${longitude.toFixed(6)} (\${accuracyText}).\`
+                ? `Location detected: ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyText}). Accuracy is low; move outdoors or retry for a better GPS fix.`
+                : `Location detected: ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyText}).`
         );
         return true;
     } catch (error) {
