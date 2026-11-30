@@ -61,7 +61,7 @@ The current application does **not** provide user-configurable network-quality a
 | Persistence | SQLite |
 | Network/interface utilities | Python standard library and psutil |
 | Machine learning | NumPy, scikit-learn, PyTorch |
-| Python tests | pytest and HTTPX-compatible test client dependencies |
+| Python tests | pytest and the httpx2 test dependency |
 | JavaScript tests | Node.js built-in test runner |
 | Browser tests | Playwright with Chromium (installed separately) |
 
