@@ -164,7 +164,7 @@ test("browsers without EventSource use the legacy JSON result flow", async () =>
 });
 
 
-test("network history save returns the committed record", async () => {
+test("network history save returns the committed record ID", async () => {
     const originalFetch = global.fetch;
     global.fetch = async (url, options) => {
         assert.match(url, /\/network-test$/);
@@ -176,8 +176,8 @@ test("network history save returns the committed record", async () => {
     };
 
     try {
-        const saved = await saveNetworkTest({ ping_ms: 18 });
-        assert.deepEqual(saved, { status: "success", id: 42 });
+        const savedId = await saveNetworkTest({ ping_ms: 18 });
+        assert.equal(savedId, 42);
     } finally {
         global.fetch = originalFetch;
     }
