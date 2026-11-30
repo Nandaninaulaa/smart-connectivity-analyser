@@ -1763,6 +1763,99 @@ function cancelRunningProgressStages() {
     renderDiagnosticProgress();
 }
 
+/* =========================================================
+   BOUNDED PROBE RETRIES (issue #78)
+   ========================================================= */
+
+// One probe call = one initial attempt + up to two retries. The
+// wall-clock budget covers every attempt of a single probe so a slow
+// backend cannot stretch a diagnostic run without bound. The
+// per-attempt timeouts (DNS 10s, protocols 5s) stay as they are, so a
+// probe that keeps timing out still ends after at most three attempts.
+const PROBE_RETRY_CONFIG = Object.freeze({
+    maxAttempts: 3,
+    baseDelayMs: 250,
+    maxDelayMs: 2000,
+    maxTotalMs: 20000
+});
+
+// Only explicitly retryable failures are retried:
+//  - AbortError: a per-attempt timeout fired (the probe never answered).
+//  - TypeError: fetch itself failed (DNS/connection reset, offline blip).
+//  - HTTP 429 / 5xx: the backend is temporarily overloaded or down.
+// Permanent failures (other 4xx, bad payloads, cancelled tests) are
+// never retried.
+function isRetryableProbeError(error) {
+    if (!error || typeof error !== "object") return false;
+    if (error.name === "AbortError") return true;
+    if (error.name === "TypeError") return true;
+    const status = Number(error.status ?? error.statusCode);
+    if (Number.isFinite(status)) return status === 429 || status >= 500;
+    return false;
+}
+
+function probeRetryDelayMs(attempt, config = PROBE_RETRY_CONFIG) {
+    return Math.min(
+        config.baseDelayMs * 2 ** (attempt - 1),
+        config.maxDelayMs
+    );
+}
+
+// Wait `ms` unless the diagnostic is cancelled first, in which case
+// reject immediately instead of sleeping out the backoff.
+function cancellableProbeDelay(ms, cancellationPromise) {
+    if (!cancellationPromise || typeof cancellationPromise.then !== "function") {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+    return Promise.race([
+        new Promise((resolve) => setTimeout(resolve, ms)),
+        cancellationPromise.then(() => {
+            throw new Error("Diagnostic cancelled.");
+        })
+    ]);
+}
+
+// Run one probe operation with bounded retries. `operation` receives
+// the 1-based attempt number and must throw on failure. The returned
+// value is the single result of the one successful attempt, so retries
+// can never duplicate a persisted test record — persistence happens
+// once per run in startNetworkTest, after all probes have finished.
+// A stage stays "started" in the UI while its probe retries, so a
+// retry is never shown as a successful measurement.
+async function runProbeWithRetries(operation, options = {}) {
+    const config = { ...PROBE_RETRY_CONFIG, ...(options.config || {}) };
+    const isCancelled =
+        options.isCancelled || (() => activeDiagnosticCancelled);
+    const cancellationPromise =
+        options.cancellationPromise === undefined
+            ? activeDiagnosticCancellationPromise
+            : options.cancellationPromise;
+    const startedAt = Date.now();
+    let lastError = null;
+
+    for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
+        if (isCancelled()) {
+            throw new Error("Diagnostic cancelled.");
+        }
+        try {
+            return await operation(attempt);
+        } catch (error) {
+            lastError = error;
+            // Cancellation and permanent errors stop the retry loop at
+            // once — only transient failures earn another attempt.
+            if (isCancelled()) throw error;
+            if (!isRetryableProbeError(error)) throw error;
+            if (attempt >= config.maxAttempts) throw error;
+            const delay = probeRetryDelayMs(attempt, config);
+            if (Date.now() - startedAt + delay > config.maxTotalMs) {
+                throw error;
+            }
+            await cancellableProbeDelay(delay, cancellationPromise);
+        }
+    }
+    throw lastError;
+}
+
 async function runTrackedDiagnosticStage(stage, run, evaluateStatus) {
     updateDiagnosticProgress(stage, "started");
     try {
@@ -2373,23 +2466,32 @@ function buildNetworkQualityJsonUrl(apiBase, profileId = null) {
 }
 
 async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch) {
-    const controller = new AbortController();
-    activeDiagnosticAbortControllers.add(controller);
-    try {
-        const response = await fetchImpl(buildNetworkQualityJsonUrl(API_BASE, profileId), {
-            method: "GET",
-            cache: "no-store",
-            signal: controller.signal
-        });
-        if (!response.ok) {
-            const detail = await readApiError(response);
-            throw new Error(detail || `Network quality API returned ${response.status}`);
+    // Transient backend failures (timeouts, resets, 5xx) are retried
+    // with bounded backoff (issue #78). Each attempt gets its own
+    // AbortController so a timeout on one attempt cannot abort a
+    // later retry. The HTTP status is attached to the error so the
+    // retry helper can tell a retryable 5xx from a permanent 4xx.
+    return runProbeWithRetries(async () => {
+        const controller = new AbortController();
+        activeDiagnosticAbortControllers.add(controller);
+        try {
+            const response = await fetchImpl(buildNetworkQualityJsonUrl(API_BASE, profileId), {
+                method: "GET",
+                cache: "no-store",
+                signal: controller.signal
+            });
+            if (!response.ok) {
+                const detail = await readApiError(response);
+                const error = new Error(detail || `Network quality API returned ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            const data = await response.json();
+            return data.metrics || data.data || data;
+        } finally {
+            activeDiagnosticAbortControllers.delete(controller);
         }
-        const data = await response.json();
-        return data.metrics || data.data || data;
-    } finally {
-        activeDiagnosticAbortControllers.delete(controller);
-    }
+    });
 }
 
 function requestNetworkQualityWithProgress(
@@ -2533,26 +2635,36 @@ async function runBackendNetworkQualityTest(profileId = null) {
 }
 
 async function runBackendDnsCheck() {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    activeDiagnosticAbortControllers.add(controller);
+    // A transient DNS-check failure (timeout, reset, 5xx) is retried
+    // with bounded backoff (issue #78); the 10s per-attempt timeout is
+    // unchanged. A permanent failure still ends as null, exactly as
+    // before — only the transient cases get another attempt.
     try {
-        const response = await fetch(
-            `${API_BASE}/dns-check`,
-            { method: "GET", cache: "no-store", signal: controller.signal }
-        );
-        if (!response.ok) {
-            throw new Error(`DNS check API returned ${response.status}`);
-        }
-        return await response.json();
+        return await runProbeWithRetries(async () => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 10000);
+            activeDiagnosticAbortControllers.add(controller);
+            try {
+                const response = await fetch(
+                    `${API_BASE}/dns-check`,
+                    { method: "GET", cache: "no-store", signal: controller.signal }
+                );
+                if (!response.ok) {
+                    const error = new Error(`DNS check API returned ${response.status}`);
+                    error.status = response.status;
+                    throw error;
+                }
+                return await response.json();
+            } finally {
+                clearTimeout(timeout);
+                activeDiagnosticAbortControllers.delete(controller);
+            }
+        });
     } catch (error) {
         if (!activeDiagnosticCancelled) {
             console.warn("Backend DNS check unavailable:", error.message);
         }
         return null;
-    } finally {
-        clearTimeout(timeout);
-        activeDiagnosticAbortControllers.delete(controller);
     }
 }
 
@@ -2579,32 +2691,42 @@ function formatDnsStatus(result) {
 
     return `Server DNS: ${category}${duration}.`;
 } async function runNetworkProtocolTest() {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    activeDiagnosticAbortControllers.add(controller);
+    // A transient protocol-check failure (timeout, reset, 5xx) is
+    // retried with bounded backoff (issue #78); the 5s per-attempt
+    // timeout is unchanged. A permanent failure still ends as null,
+    // exactly as before.
     try {
-        const response = await fetch(
-            `${API_BASE}/network-protocols`,
-            {
-                method: "GET",
-                cache: "no-store",
-                signal: controller.signal
+        return await runProbeWithRetries(async () => {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            activeDiagnosticAbortControllers.add(controller);
+            try {
+                const response = await fetch(
+                    `${API_BASE}/network-protocols`,
+                    {
+                        method: "GET",
+                        cache: "no-store",
+                        signal: controller.signal
+                    }
+                );
+
+                if (!response.ok) {
+                    const error = new Error(`Network protocol API returned ${response.status}`);
+                    error.status = response.status;
+                    throw error;
+                }
+
+                return await response.json();
+            } finally {
+                clearTimeout(timeout);
+                activeDiagnosticAbortControllers.delete(controller);
             }
-        );
-
-        if (!response.ok) {
-            throw new Error(`Network protocol API returned ${response.status}`);
-        }
-
-        return await response.json();
+        });
     } catch (error) {
         if (!activeDiagnosticCancelled) {
             console.warn("Network protocol endpoint unavailable:", error.message);
         }
         return null;
-    } finally {
-        clearTimeout(timeout);
-        activeDiagnosticAbortControllers.delete(controller);
     }
 }
 
@@ -4245,7 +4367,13 @@ if (typeof module !== "undefined" && module.exports) {
         formatDiagnosticProgress,
         buildNetworkQualityStreamUrl,
         buildNetworkQualityJsonUrl,
+        fetchNetworkQualityJson,
         requestNetworkQualityWithProgress,
+        PROBE_RETRY_CONFIG,
+        isRetryableProbeError,
+        probeRetryDelayMs,
+        runProbeWithRetries,
+        runBackendDnsCheck,
         evaluateProfileResult,
         loadDiagnosticProfiles,
         selectDiagnosticProfile,
