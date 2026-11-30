@@ -80,7 +80,7 @@ var {
     formatNumber,
     formatMetric,
     formatNetworkMetric
- } = _metrics;
+} = _metrics;
 
 const _alertThresholds =
     typeof require === "function"
@@ -157,7 +157,7 @@ function setAlertThresholdInputs(values) {
 
 async function loadAlertThresholds() {
     try {
-        const response = await fetch(`${API_BASE}/alert-thresholds`, { cache: "no-store" });
+        const response = await fetch(\`\${API_BASE}/alert-thresholds\`, { cache: "no-store" });
         if (!response.ok) throw new Error("Could not load saved alert thresholds.");
         const data = await response.json();
         alertThresholds = validateAlertThresholds(data.thresholds);
@@ -179,14 +179,14 @@ async function saveAlertThresholds() {
         };
         const empty = Object.entries(raw).find(([, value]) => String(value).trim() === "");
         if (empty) {
-            throw new Error(`${empty[0]} is required; enter a number before saving.`);
+            throw new Error(\`\${empty[0]} is required; enter a number before saving.\`);
         }
 
         const candidate = Object.fromEntries(
             Object.entries(raw).map(([name, value]) => [name, Number(value)])
         );
         const normalized = validateAlertThresholds(candidate);
-        const response = await fetch(`${API_BASE}/alert-thresholds`, {
+        const response = await fetch(\`\${API_BASE}/alert-thresholds\`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(normalized)
@@ -209,7 +209,7 @@ async function saveAlertThresholds() {
 
 async function resetAlertThresholds() {
     try {
-        const response = await fetch(`${API_BASE}/alert-thresholds/reset`, { method: "POST" });
+        const response = await fetch(\`\${API_BASE}/alert-thresholds/reset\`, { method: "POST" });
         const data = await response.json();
         if (!response.ok) {
             throw new Error(typeof data.detail === "string" ? data.detail : "Could not reset alert thresholds.");
@@ -277,7 +277,7 @@ if (typeof document !== "undefined") {
 }
 }
 
-async async function initializeApplication() {
+async function initializeApplication() {
     if (applicationInitialized) return;
 
     applicationInitialized = true;
@@ -536,8 +536,8 @@ function applyConnectivityStatusIndicator(score = currentMetrics.score) {
         if (dot.dataset) {
             dot.dataset.status = indicator.status.toLowerCase();
         }
-        dot.setAttribute?.("aria-label", `Connectivity status: ${indicator.status}`);
-        dot.setAttribute?.("title", `Connectivity status: ${indicator.status}`);
+        dot.setAttribute?.("aria-label", \`Connectivity status: \${indicator.status}\`);
+        dot.setAttribute?.("title", \`Connectivity status: \${indicator.status}\`);
     }
 
     const statusEl = typeof $ === "function" ? $("status") : null;
@@ -4592,6 +4592,148 @@ function updateNetworkRecommendation() {
 
     setText("recommendation", recommendation);
 }
+
+/* =========================================================
+   SAVE NETWORK TEST
+   ========================================================= */
+
+async function saveNetworkTest(testData) {
+    try {
+        const response = await fetch(
+            `${API_BASE}/network-test`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify(testData)
+            }
+        );
+
+        const result = await response.json().catch(() => null);
+
+        if (!response.ok) {
+            throw new Error(
+                result?.detail ||
+                result?.message ||
+                `Network history API returned ${response.status}`
+            );
+        }
+
+        if (
+            !result ||
+            result.status !== "success" ||
+            !Number.isSafeInteger(result.id) ||
+            result.id <= 0
+        ) {
+            throw new Error(
+                "The backend did not confirm that the history record was saved."
+            );
+        }
+
+        console.log("Network test saved:", result.id);
+        return result.id;
+    } catch (error) {
+        console.warn("Could not save network test:", error.message);
+        return null;
+    }
+}
+function exportDiagnosticToJSON() {
+    if (!lastCompletedDiagnostic) {
+        showToast("No completed diagnostic available to export.");
+        return;
+    }
+
+    try {
+        const report = buildDiagnosticJSON(
+            lastCompletedDiagnostic
+        );
+
+        const json = JSON.stringify(report, null, 2);
+
+        const blob = new Blob(
+            [json],
+            { type: "application/json;charset=utf-8" }
+        );
+
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+
+        link.href = url;
+        const timestamp = report.diagnostic.timestamp;
+
+const datePart =
+    typeof timestamp === "string" && timestamp.length >= 10
+        ? timestamp.slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+
+link.download = `connectivity-diagnostic-${datePart}.json`;
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        URL.revokeObjectURL(url);
+
+        showToast("Diagnostic JSON exported successfully.");
+    } catch (error) {
+        console.error("JSON export failed:", error);
+        showToast("Could not export diagnostic JSON.");
+    }
+}
+function buildDiagnosticJSON(diagnostic, exportedAt = new Date().toISOString()) {
+    const toMetric = (value, max = Infinity) =>
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= max
+        ? value
+        : null;
+
+const metrics = {
+    download_mbps: toMetric(diagnostic.download),
+    upload_mbps: toMetric(diagnostic.upload),
+    ping_ms: toMetric(diagnostic.ping),
+    jitter_ms: toMetric(diagnostic.jitter),
+    packet_loss_percent: toMetric(diagnostic.packetLoss, 100),
+    connectivity_score: toMetric(diagnostic.score, 100)
+};
+
+
+    const availableMetrics = Object.values(metrics)
+        .filter(value =>
+            typeof value === "number" &&
+            Number.isFinite(value)
+        ).length;
+
+    return {
+        schema_version: "1.0.0",
+        exported_at: exportedAt,
+        diagnostic: {
+            status: "completed",
+            result_status: availableMetrics === Object.keys(metrics).length
+                ? "complete"
+                : "partial",
+            timestamp: diagnostic.timestamp,
+            network_type: diagnostic.networkType ?? "Unknown"
+        },
+        measurement_metadata: {
+            source: "Smart Connectivity Analyser",
+            units: {
+                download_mbps: "Mbps",
+                upload_mbps: "Mbps",
+                ping_ms: "ms",
+                jitter_ms: "ms",
+                packet_loss_percent: "%",
+                connectivity_score: "score"
+            }
+        },
+        metrics
+    };
+}
+/* =========================================================
+   CSV EXPORT
+   ========================================================= */
 
 function exportHistoryToCSV() {
     if (!sessionTests.length) {
