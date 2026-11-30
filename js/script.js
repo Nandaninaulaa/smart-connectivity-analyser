@@ -2571,6 +2571,170 @@ function requestNetworkQualityWithProgress(
 }
 
 
+let availableNetworkInterfaces = [
+    {
+        id: "auto",
+        name: "Automatic (System default)",
+        status: "active",
+        is_default: true
+    }
+];
+
+function normalizeNetworkInterfaces(data) {
+    if (!data || data.supported !== true || !Array.isArray(data.interfaces)) {
+        return [];
+    }
+
+    const choices = data.interfaces.filter((item) =>
+        item &&
+        typeof item.id === "string" &&
+        typeof item.name === "string" &&
+        (
+            item.id === "auto" ||
+            ["connected", "disconnected"].includes(item.status)
+        )
+    );
+
+    const automatic = choices.find((item) => item.id === "auto") || {
+        id: "auto",
+        name: "Automatic (System default)",
+        status: "active",
+        is_default: true
+    };
+
+    return [
+        automatic,
+        ...choices.filter((item) => item.id !== "auto")
+    ];
+}
+
+function resolveNetworkInterfaceSelection(
+    selectedId,
+    interfaces = availableNetworkInterfaces
+) {
+    if (!selectedId || selectedId === "auto") {
+        return { ok: true, value: "auto" };
+    }
+
+    const selected = interfaces.find((item) => item.id === selectedId);
+
+    if (!selected) {
+        return {
+            ok: false,
+            value: "auto",
+            message: "That network interface is no longer available. Refresh the page or choose Automatic (System default)."
+        };
+    }
+
+    if (selected.status !== "connected") {
+        return {
+            ok: false,
+            value: "auto",
+            message: `Network interface "${selected.name}" is disconnected. Reconnect it or choose Automatic (System default).`
+        };
+    }
+
+    return { ok: true, value: selected.id };
+}
+
+async function loadNetworkInterfaces(fetchInterfaces = fetch) {
+    const section = $("network-interface-section");
+    const select = $("networkInterfaceSelect");
+
+    if (!section || !select) return [];
+
+    section.hidden = true;
+
+    availableNetworkInterfaces = [{
+        id: "auto",
+        name: "Automatic (System default)",
+        status: "active",
+        is_default: true
+    }];
+
+    try {
+        const response = await fetchInterfaces(
+            `${API_BASE}/network-interfaces`,
+            {
+                method: "GET",
+                cache: "no-store"
+            }
+        );
+
+        if (!response.ok) return [];
+
+        const data = await response.json();
+
+        availableNetworkInterfaces = normalizeNetworkInterfaces(data);
+
+        if (availableNetworkInterfaces.length <= 1) return [];
+
+        select.replaceChildren();
+
+        availableNetworkInterfaces.forEach((item) => {
+            const option = document.createElement("option");
+
+            option.value = item.id;
+            option.textContent = item.status === "disconnected"
+                ? `${item.name} (Disconnected)`
+                : item.name;
+
+            option.disabled =
+                item.id !== "auto" && item.status !== "connected";
+
+            select.append(option);
+        });
+
+        select.value = "auto";
+        section.hidden = false;
+
+        return availableNetworkInterfaces;
+    } catch (error) {
+        console.warn(
+            "Network interface discovery unavailable:",
+            error.message
+        );
+
+        availableNetworkInterfaces = [{
+            id: "auto",
+            name: "Automatic (System default)",
+            status: "active",
+            is_default: true
+        }];
+
+        return [];
+    }
+}
+
+function setNetworkInterfaceSelectorDisabled(disabled) {
+    const select = $("networkInterfaceSelect");
+
+    if (select) {
+        select.disabled = disabled;
+    }
+}
+
+function buildNetworkQualityUrl(
+    apiBase,
+    profileId = null,
+    interfaceId = "auto"
+) {
+    const params = new URLSearchParams();
+
+    if (profileId) {
+        params.set("profile", profileId);
+    }
+
+    if (interfaceId && interfaceId !== "auto") {
+        params.set("interface", interfaceId);
+    }
+
+    const query = params.toString();
+    const base = apiBase.replace(/\/$/, "");
+
+    return `${base}/network-quality${query ? `?${query}` : ""}`;
+}
+
 async function runBackendNetworkQualityTest(
     profileId = null,
     interfaceId = "auto"
