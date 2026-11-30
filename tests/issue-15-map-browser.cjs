@@ -217,11 +217,11 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       await allowed.page.evaluate(() => {
         const location = window.smartConnectivity.getCurrentNetworkData().location;
         return location &&
-          location.latitude === 28.6139 &&
-          location.longitude === 77.2090;
+          location.latitude === 28.6145 &&
+          location.longitude === 77.2101;
       }),
       true,
-      "The actual browser location should remain available after tile retry."
+      "The refreshed location should remain available after tile retry."
     );
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
