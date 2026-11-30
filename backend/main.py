@@ -56,6 +56,15 @@ from datetime import date, datetime, timedelta, timezone
 
 from backend.dns_check import check_dns
 
+from backend.network_thresholds import (
+    THRESHOLD_UNITS,
+    InvalidNetworkThresholds,
+    classify_network_quality,
+    evaluate_network_alerts,
+    get_default_thresholds,
+    validate_network_thresholds,
+)
+
 try:
     import psutil
 except ImportError:  # Automatic diagnostics must remain available without interface metadata.
@@ -503,6 +512,24 @@ def initialize_database():
             """
         )
 
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS network_alert_thresholds (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                latency_ms REAL NOT NULL CHECK (latency_ms BETWEEN 0 AND 5000),
+                jitter_ms REAL NOT NULL CHECK (jitter_ms BETWEEN 0 AND 1000),
+                packet_loss_percent REAL NOT NULL CHECK (packet_loss_percent BETWEEN 0 AND 100)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO network_alert_thresholds
+                (id, latency_ms, jitter_ms, packet_loss_percent)
+            VALUES (1, 100, 20, 2)
+            """
+        )
+
         connection.commit()
 
     except (OSError, sqlite3.Error):
@@ -529,6 +556,61 @@ def initialize_database():
 
 
 initialize_database()
+
+
+def get_network_thresholds():
+    """Read the single persisted alert-threshold configuration."""
+    connection = get_connection()
+    try:
+        row = connection.execute(
+            """
+            SELECT latency_ms, jitter_ms, packet_loss_percent
+            FROM network_alert_thresholds
+            WHERE id = 1
+            """
+        ).fetchone()
+        if row is None:
+            return get_default_thresholds()
+        return {
+            "latency_ms": float(row["latency_ms"]),
+            "jitter_ms": float(row["jitter_ms"]),
+            "packet_loss_percent": float(row["packet_loss_percent"]),
+        }
+    finally:
+        connection.close()
+
+
+def save_network_thresholds(values):
+    """Validate before writing so an invalid request never changes saved settings."""
+    normalized = validate_network_thresholds(values)
+    connection = get_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO network_alert_thresholds
+                (id, latency_ms, jitter_ms, packet_loss_percent)
+            VALUES (1, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                latency_ms = excluded.latency_ms,
+                jitter_ms = excluded.jitter_ms,
+                packet_loss_percent = excluded.packet_loss_percent
+            """,
+            (
+                normalized["latency_ms"],
+                normalized["jitter_ms"],
+                normalized["packet_loss_percent"],
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return normalized
+
+
+def reset_network_thresholds():
+    return save_network_thresholds(get_default_thresholds())
+
+
 AI_MODELS_READY, AI_MODELS_MESSAGE = load_ai_models()
 
 
@@ -1361,10 +1443,8 @@ async def diagnostic_progress_events(request, profile_id=None):
 
 
 def summarize_ping(target, packet_count, ping_times, packet_loss, method):
-    """Build the network-quality response from round-trip times.
-
-    method is "icmp" (system ping) or "tcp" (TCP connection probes).
-    """
+    """Build network-quality measurements and apply persisted warning thresholds."""
+    thresholds = get_network_thresholds()
     if len(ping_times) == 0:
         return {
             "target": target,
@@ -1377,6 +1457,8 @@ def summarize_ping(target, packet_count, ping_times, packet_loss, method):
             "jitter_ms": None,
             "status": "unreachable",
             "method": method,
+            "thresholds": thresholds,
+            "alerts": [],
         }
 
     average_ping = statistics.mean(ping_times)
@@ -1390,14 +1472,14 @@ def summarize_ping(target, packet_count, ping_times, packet_loss, method):
     else:
         jitter = 0.0
 
-    if average_ping <= 50:
-        status = "excellent"
-    elif average_ping <= 100:
-        status = "good"
-    elif average_ping <= 200:
-        status = "average"
-    else:
-        status = "poor"
+    metrics = {
+        "latency_ms": round(average_ping, 2),
+        "jitter_ms": round(jitter, 2),
+        "packet_loss_percent": round(packet_loss, 2),
+    }
+    alerts = evaluate_network_alerts(metrics, thresholds)
+    # Default settings retain the established latency-only quality bands.
+    status = classify_network_quality(metrics, thresholds)
 
     return {
         "target": target,
@@ -1411,6 +1493,8 @@ def summarize_ping(target, packet_count, ping_times, packet_loss, method):
         "samples": ping_times,
         "status": status,
         "method": method,
+        "thresholds": thresholds,
+        "alerts": alerts,
     }
 
 
@@ -1445,6 +1529,37 @@ def network_quality_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.get("/api/alert-thresholds")
+def read_alert_thresholds():
+    return {
+        "thresholds": get_network_thresholds(),
+        "defaults": get_default_thresholds(),
+        "units": THRESHOLD_UNITS,
+    }
+
+
+@app.put("/api/alert-thresholds")
+def update_alert_thresholds(values: dict[str, object]):
+    try:
+        updated = save_network_thresholds(values)
+    except InvalidNetworkThresholds as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {
+        "thresholds": updated,
+        "defaults": get_default_thresholds(),
+        "units": THRESHOLD_UNITS,
+    }
+
+
+@app.post("/api/alert-thresholds/reset")
+def restore_default_alert_thresholds():
+    return {
+        "thresholds": reset_network_thresholds(),
+        "defaults": get_default_thresholds(),
+        "units": THRESHOLD_UNITS,
+    }
 
 
 @app.get("/api/network-quality")
