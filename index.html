@@ -688,6 +688,11 @@
       Your detected location will appear here.
     </p>
 
+    <div class="map-status-row" aria-live="polite">
+      <p id="mapStatus" class="map-status" role="status">Map is loading…</p>
+      <button id="retryMap" type="button" class="control-btn map-retry-button" hidden>Retry Map</button>
+    </div>
+
     <div id="browserCapabilityDiagnostics" class="rounded-xl border border-slate-200 bg-white/60 p-3 space-y-1" aria-labelledby="browserCapabilityHeading">
       <h3 id="browserCapabilityHeading" class="text-xs font-bold text-slate-700">Browser compatibility</h3>
       <p id="geolocationCapability" class="text-xs text-slate-600" role="status" aria-live="polite">Checking location support…</p>
