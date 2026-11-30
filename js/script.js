@@ -893,9 +893,9 @@ function detectLocation(geolocation = typeof navigator !== "undefined" ? navigat
 
     const handleSuccess = (position) => {
         if (requestId !== locationRequestId) return;
-        const latitude = Number(position?.coords?.latitude);
-        const longitude = Number(position?.coords?.longitude);
-        const accuracy = Number(position?.coords?.accuracy);
+        const latitude = position?.coords?.latitude;
+        const longitude = position?.coords?.longitude;
+        const accuracy = position?.coords?.accuracy;
 
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
             latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
