@@ -1537,8 +1537,8 @@ def delete_expired_history_batch(connection, retention_days):
     return max(cursor.rowcount, 0)
 
 
-def cleanup_expired_history():
-    """Run a bounded best-effort cleanup outside the request's response path."""
+def cleanup_expired_history(background_tasks=None):
+    """Run bounded cleanup passes and queue another pass when expired rows remain."""
     try:
         with history_database(HISTORY_RETENTION_CLEANUP_ERROR) as connection:
             row = connection.execute(
@@ -1547,23 +1547,53 @@ def cleanup_expired_history():
             if row is None or row["retention_days"] is None:
                 return 0
 
+            retention_days = int(row["retention_days"])
             total_deleted = 0
             for _ in range(HISTORY_RETENTION_MAX_BATCHES):
                 deleted = delete_expired_history_batch(
-                    connection, int(row["retention_days"])
+                    connection, retention_days
                 )
                 connection.commit()
                 total_deleted += deleted
                 if deleted < HISTORY_RETENTION_BATCH_SIZE:
                     break
+
+            # If the final batch was full, check whether more expired rows
+            # remain before queueing another independently bounded pass.
+            if (
+                background_tasks is not None
+                and total_deleted == (
+                    HISTORY_RETENTION_MAX_BATCHES * HISTORY_RETENTION_BATCH_SIZE
+                )
+            ):
+                cutoff = to_canonical_utc(
+                    (
+                        datetime.now(timezone.utc)
+                        - timedelta(days=retention_days)
+                    ).isoformat()
+                )
+                remaining = connection.execute(
+                    """
+                    SELECT 1
+                    FROM network_tests
+                    WHERE canonical_utc(timestamp) IS NOT NULL
+                      AND canonical_utc(timestamp) < ?
+                    LIMIT 1
+                    """,
+                    (cutoff,),
+                ).fetchone()
+                if remaining is not None:
+                    background_tasks.add_task(
+                        cleanup_expired_history, background_tasks
+                    )
+
             return total_deleted
     except HTTPException:
         # The request has already completed. The database context logged the
-        # underlying SQLite exception; do not turn background cleanup into
-        # a false success response or crash the ASGI worker.
+        # underlying SQLite exception; do not turn background cleanup into a
+        # false success response or crash the ASGI worker.
         logger.error("Scheduled network history retention cleanup failed.")
         return 0
-
 
 @app.post("/api/network-test")
 
@@ -1621,7 +1651,7 @@ def save_network_test(data: NetworkTest, background_tasks: BackgroundTasks):
         connection.commit()
         test_id = cursor.lastrowid
 
-    background_tasks.add_task(cleanup_expired_history)
+    background_tasks.add_task(cleanup_expired_history, background_tasks)
 
 
 
