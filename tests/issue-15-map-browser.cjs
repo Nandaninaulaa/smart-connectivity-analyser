@@ -9,16 +9,23 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
   // Override Chromium's real Geolocation permission for this origin. An empty
   // permission list explicitly denies geolocation; the granted case below
   // uses Chromium's Geolocation implementation and configured test position.
-  await context.grantPermissions(
-    permission === "granted" ? ["geolocation"] : [],
-    { origin: BASE }
-  );
-
   if (permission === "granted") {
+    await context.grantPermissions(["geolocation"], { origin: BASE });
     await context.setGeolocation(TEST_LOCATION);
   }
 
   const page = await context.newPage();
+
+  if (permission === "denied") {
+    // grantPermissions([]) resets to the browser default (prompt), rather
+    // than explicitly denying. Use Chromium's DevTools permission override.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Browser.setPermission", {
+      permission: { name: "geolocation" },
+      setting: "denied",
+      origin: BASE
+    });
+  }
   let tileRequests = 0;
 
   if (blockTiles) {
@@ -50,6 +57,13 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     // Real Chromium permission denial: click the UI control and let the
     // browser's navigator.geolocation implementation deliver the error.
     const denied = await openDashboard(browser, { permission: "denied" });
+    assert.equal(
+      await denied.page.evaluate(async () =>
+        (await navigator.permissions.query({ name: "geolocation" })).state
+      ),
+      "denied",
+      "Chromium should report geolocation permission as denied."
+    );
     await denied.page.locator("#detectLocation").click();
     await denied.page.waitForFunction(() =>
       /location permission was denied/i.test(
@@ -74,6 +88,13 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       permission: "granted",
       blockTiles: true
     });
+    assert.equal(
+      await allowed.page.evaluate(async () =>
+        (await navigator.permissions.query({ name: "geolocation" })).state
+      ),
+      "granted",
+      "Chromium should report geolocation permission as granted."
+    );
     await allowed.page.locator("#detectLocation").click();
 
     await allowed.page.waitForFunction(({ latitude, longitude }) => {
