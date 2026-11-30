@@ -122,9 +122,8 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     await allowed.page.waitForFunction(() =>
       typeof window.smartConnectivity?.detectLocation === "function"
     );
-    // Use Chromium's navigator.geolocation with the test position configured
-    // on the browser context; do not inject or replace its callback.
-    await allowed.page.evaluate(() => window.smartConnectivity.detectLocation());
+    // Trigger the real map control; it delegates to Chromium's Geolocation API.
+    await allowed.page.locator("#detectLocation").click();
 
     await allowed.page.waitForFunction(({ latitude, longitude }) => {
       const location = window.smartConnectivity.getCurrentNetworkData().location;
@@ -175,7 +174,8 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       longitude: 77.2101,
       accuracy: 80
     });
-    await allowed.page.locator("#detectLocation").click();
+    assert.equal(await allowed.page.locator("#detectLocation").isEnabled(), true);
+    await allowed.page.evaluate(() => window.smartConnectivity.detectLocation());
     await allowed.page.waitForFunction(() => {
       const location = window.smartConnectivity.getCurrentNetworkData().location;
       return location &&
