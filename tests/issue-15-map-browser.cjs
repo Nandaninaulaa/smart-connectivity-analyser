@@ -144,7 +144,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     );
     const popupText = await allowed.page.locator(".leaflet-popup-content").innerText();
     assert.match(popupText, /your detected location/i);
-    assert.match(popupText, /28\\.613900, 77\\.209000/);
+    assert.match(popupText, /28\.613900, 77\.209000/);
     assert.match(popupText, /Accuracy: ±35 m/);
     assert.ok(
       await allowed.page.locator(".leaflet-overlay-pane path").count() > 0,
