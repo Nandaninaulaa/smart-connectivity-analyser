@@ -1,5 +1,6 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
 const BASE = "http://127.0.0.1:4173";
 const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090, accuracy: 35 };
@@ -60,6 +61,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
 }
 
 (async () => {
+  fs.mkdirSync("artifacts", { recursive: true });
   const browser = await chromium.launch({ headless: true });
 
   try {
@@ -86,6 +88,8 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     );
 
     assert.equal(await denied.page.locator("#connectivityMap").isVisible(), true);
+    assert.equal(await denied.page.locator(".leaflet-marker-icon").count(), 0,
+      "A denied location request must not leave a fallback/current-location marker.");
     assert.equal(await denied.page.locator("#startTest").isVisible(), true);
     assert.equal(await denied.page.locator("#status").isVisible(), true);
     assert.equal(
@@ -150,6 +154,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       path: "artifacts/issue-61-map-location-accuracy.png",
       fullPage: true
     });
+    assert.equal(await allowed.page.locator("#detectLocationText").innerText(), "Refresh Location");
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
