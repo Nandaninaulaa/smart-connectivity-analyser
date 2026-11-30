@@ -3,7 +3,9 @@ const assert = require("node:assert/strict");
 
 const {
     resolveLocationZoom,
-    formatLocationAccuracy
+    formatLocationAccuracy,
+    detectLocation,
+    getCurrentLocation
 } = require("../js/script.js");
 
 describe("Current location accuracy presentation", () => {
@@ -28,5 +30,96 @@ describe("Current location accuracy presentation", () => {
         assert.equal(formatLocationAccuracy(999), "±999 m");
         assert.equal(formatLocationAccuracy(1250), "±1.3 km");
         assert.equal(formatLocationAccuracy(null), "unknown");
+    });
+});
+
+
+describe("Geolocation request lifecycle", () => {
+    test("requests a fresh high-accuracy GPS position", () => {
+        let receivedOptions;
+        detectLocation({
+            getCurrentPosition(_success, _error, options) {
+                receivedOptions = options;
+            }
+        });
+
+        assert.deepEqual(receivedOptions, {
+            enableHighAccuracy: true,
+            timeout: 20000,
+            maximumAge: 0
+        });
+    });
+
+    test("clears an earlier fix after a failed refresh", () => {
+        detectLocation({
+            getCurrentPosition(success) {
+                success({
+                    coords: { latitude: 28.6139, longitude: 77.209, accuracy: 35 },
+                    timestamp: 1000
+                });
+            }
+        });
+        assert.equal(getCurrentLocation().latitude, 28.6139);
+
+        detectLocation({
+            getCurrentPosition(_success, error) {
+                error({ code: 2 });
+            }
+        });
+        assert.equal(getCurrentLocation(), null);
+    });
+
+    test("rejects invalid coordinates and clears the previous fix", () => {
+        detectLocation({
+            getCurrentPosition(success) {
+                success({
+                    coords: { latitude: 28.6139, longitude: 77.209, accuracy: 35 },
+                    timestamp: 1000
+                });
+            }
+        });
+        assert.ok(getCurrentLocation());
+
+        detectLocation({
+            getCurrentPosition(success) {
+                success({
+                    coords: { latitude: 91, longitude: 77.209, accuracy: 10 },
+                    timestamp: 2000
+                });
+            }
+        });
+        assert.equal(getCurrentLocation(), null);
+    });
+
+    test("handles missing geolocation without throwing or retaining a fix", () => {
+        assert.doesNotThrow(() => detectLocation(null));
+        assert.equal(getCurrentLocation(), null);
+    });
+
+    test("ignores callbacks from an older location request", () => {
+        let oldSuccess;
+        let currentSuccess;
+        detectLocation({
+            getCurrentPosition(success) {
+                oldSuccess = success;
+            }
+        });
+        detectLocation({
+            getCurrentPosition(success) {
+                currentSuccess = success;
+            }
+        });
+
+        oldSuccess({
+            coords: { latitude: 10, longitude: 20, accuracy: 10 },
+            timestamp: 1000
+        });
+        assert.equal(getCurrentLocation(), null);
+
+        currentSuccess({
+            coords: { latitude: 28.6139, longitude: 77.209, accuracy: 35 },
+            timestamp: 2000
+        });
+        assert.equal(getCurrentLocation().latitude, 28.6139);
     });
 });
