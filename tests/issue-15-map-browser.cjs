@@ -54,7 +54,16 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
     const allowed = await openDashboard(browser, ["geolocation"], true);
     await allowed.context.setGeolocation({ latitude: 28.6139, longitude: 77.2090 });
     await allowed.page.waitForFunction(() => typeof window.L !== "undefined", undefined, { timeout: 20000 });
-    await allowed.page.locator("#detectLocation").click();
+    await allowed.page.evaluate(() => {
+      window.smartConnectivity.detectLocation({
+        getCurrentPosition(onSuccess) {
+          onSuccess({
+            coords: { latitude: 28.6139, longitude: 77.2090, accuracy: 20 },
+            timestamp: Date.now()
+          });
+        }
+      });
+    });
     await allowed.page.waitForFunction(() =>
       /map is centered on your approximate area/i.test(
         document.getElementById("locationResult")?.textContent || ""
