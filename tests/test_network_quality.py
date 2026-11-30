@@ -78,6 +78,18 @@ def test_returns_none_when_loss_line_is_missing():
     assert packet_loss is None
 
 
+@pytest.mark.parametrize(
+    ("output", "expected_received"),
+    [
+        (WINDOWS_OUTPUT, 2),
+        (LINUX_OUTPUT, 3),
+        (MACOS_OUTPUT, 2),
+    ],
+)
+def test_parses_received_packet_count_from_platform_summary(output, expected_received):
+    assert main.parse_received_packet_count(output) == expected_received
+
+
 # ------------------------------------------------------------
 # Ping command for each operating system
 # ------------------------------------------------------------
