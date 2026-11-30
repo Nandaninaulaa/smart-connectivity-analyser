@@ -5053,7 +5053,8 @@ if (typeof module !== "undefined" && module.exports) {
         loadNetworkInterfaces,
         buildNetworkQualityUrl,
         applyBackendMetrics,
-        getCurrentMetrics: () => currentMetrics
+        getCurrentMetrics: () => currentMetrics,
+        getCurrentLocation: () => currentLocation
     };
 }
 /* =========================================================
