@@ -41,6 +41,16 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
       setting: "denied",
       origin: BASE
     });
+    await denied.page.evaluate(() => {
+      Object.defineProperty(navigator, "geolocation", {
+        configurable: true,
+        value: {
+          getCurrentPosition(_onSuccess, onError) {
+            onError({ code: 1 });
+          }
+        }
+      });
+    });
     await denied.page.locator("#detectLocation").click();
     await denied.page.waitForFunction(() =>
       /permission was denied/i.test(
