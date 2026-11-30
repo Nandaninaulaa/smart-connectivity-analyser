@@ -26,6 +26,8 @@ let networkChart = null;
 let forecastChart = null;
 let latestForecastData = null;
 let connectivityMap = null;
+let connectivityTileLayer = null;
+let mapTileLoadFailed = false;
 let userMarker = null;
 let savedMarkers = [];
 let sessionTimer = null;
@@ -288,6 +290,8 @@ function setupButtons() {
         detectLocation
     );
 
+    $("retryMap")?.addEventListener("click", retryMapLoading);
+
     $("saveLocation")?.addEventListener(
         "click",
         saveLocation
@@ -548,31 +552,71 @@ function detectNetworkType() {
    MAP - OPENSTREETMAP
    ========================================================= */
 
+function setMapStatus(message, canRetry = false) {
+    setText("mapStatus", message);
+    const retryButton = $("retryMap");
+    if (retryButton) retryButton.hidden = !canRetry;
+}
+
+function clearCurrentLocation() {
+    currentLocation = null;
+
+    if (connectivityMap && userMarker) {
+        try {
+            connectivityMap.removeLayer(userMarker);
+        } catch (error) {
+            console.warn("Could not remove the previous location marker:", error);
+        }
+    }
+
+    userMarker = null;
+}
+
+function applyCurrentLocationToMap() {
+    if (!currentLocation || !connectivityMap || typeof L === "undefined") {
+        return false;
+    }
+
+    const { latitude, longitude } = currentLocation;
+    const point = [latitude, longitude];
+
+    try {
+        connectivityMap.setView(point, 14);
+
+        if (userMarker) {
+            userMarker.setLatLng(point);
+        } else {
+            userMarker = L.marker(point).addTo(connectivityMap);
+        }
+
+        userMarker.bindPopup("Your approximate current area").openPopup();
+        setText("locationResult", "Location detected. The map is centered on your approximate area.");
+        return true;
+    } catch (error) {
+        console.warn("Could not apply the detected location to the map:", error);
+        setText("locationResult", "Location detected, but the map could not be updated. Retry the map.");
+        setMapStatus("The map could not display your detected location. Please retry.", true);
+        return false;
+    }
+}
+
 function initializeMap() {
     const mapElement = $("connectivityMap");
 
     if (!mapElement) {
         console.warn("Map container not found.");
-        return;
+        return false;
     }
 
     if (typeof L === "undefined") {
         console.error("Leaflet is not loaded.");
-
-        setText(
-            "locationResult",
-            "The map could not load. Check your internet connection and refresh the page."
-        );
-
-        return;
+        setMapStatus("The connectivity map is unavailable because the map library did not load. Your other dashboard features are still available.", true);
+        return false;
     }
 
     if (connectivityMap) {
-        setTimeout(() => {
-            connectivityMap.invalidateSize(true);
-        }, 150);
-
-        return;
+        setTimeout(() => connectivityMap?.invalidateSize(true), 150);
+        return applyCurrentLocationToMap();
     }
 
     try {
@@ -581,7 +625,7 @@ function initializeMap() {
             scrollWheelZoom: true
         }).setView([19.0760, 72.8777], 12);
 
-        const tileLayer = L.tileLayer(
+        connectivityTileLayer = L.tileLayer(
             "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
             {
                 minZoom: 1,
@@ -591,33 +635,69 @@ function initializeMap() {
             }
         );
 
-        tileLayer.on("tileerror", (event) => {
-            console.warn("OpenStreetMap tile error:", event);
-
-            setText(
-                "locationResult",
-                "Map tiles could not load. Check your connection."
-            );
+        connectivityTileLayer.on("tileerror", () => {
+            mapTileLoadFailed = true;
+            console.warn("OpenStreetMap tile failed to load.");
+            setMapStatus("Some map tiles could not be loaded. Check your connection and retry.", true);
         });
 
-        tileLayer.addTo(connectivityMap);
+        connectivityTileLayer.on("load", () => {
+            if (!mapTileLoadFailed) {
+                setMapStatus(currentLocation
+                    ? "Map ready. Your detected area is shown approximately."
+                    : "Map ready. Detect your location to center the map.", false);
+            }
+        });
+
+        connectivityTileLayer.addTo(connectivityMap);
 
         connectivityMap.whenReady(() => {
-            setTimeout(() => {
-                connectivityMap?.invalidateSize(true);
-            }, 250);
+            setTimeout(() => connectivityMap?.invalidateSize(true), 250);
         });
 
+        mapTileLoadFailed = false;
+        const locationApplied = applyCurrentLocationToMap();
+        if (!locationApplied) {
+            setMapStatus("Map ready. Detect your location to center the map.", false);
+        }
         console.log("OpenStreetMap initialized.");
-
+        return true;
     } catch (error) {
         console.error("Map initialization failed:", error);
-
-        setText(
-            "locationResult",
-            "The map could not be started. Refresh the page to try again."
-        );
+        try {
+            connectivityMap?.remove();
+        } catch (_) {
+            // Cleanup is best-effort; map errors must not affect the dashboard.
+        }
+        connectivityMap = null;
+        connectivityTileLayer = null;
+        userMarker = null;
+        setMapStatus("The connectivity map could not be started. You can retry without refreshing the dashboard.", true);
+        return false;
     }
+}
+
+function retryMapLoading() {
+    if (connectivityTileLayer && connectivityMap) {
+        mapTileLoadFailed = false;
+        setMapStatus("Retrying map tiles…", false);
+        connectivityTileLayer.redraw();
+        applyCurrentLocationToMap();
+        return;
+    }
+
+    if (connectivityMap) {
+        try {
+            connectivityMap.remove();
+        } catch (_) {
+            // Reinitialization should still be attempted.
+        }
+        connectivityMap = null;
+        connectivityTileLayer = null;
+        userMarker = null;
+    }
+
+    initializeMap();
 }
 
 function ensureMapReady() {
@@ -702,92 +782,98 @@ function checkBrowserCapabilities() {
     }
 }
 
+function getLocationErrorMessage(error) {
+    switch (Number(error?.code)) {
+        case 1:
+            return "Location permission was denied. Allow location access in your browser settings, then retry.";
+        case 2:
+            return "Your location is currently unavailable. Check your device location settings and try again.";
+        case 3:
+            return "The location request timed out. Check your signal and retry.";
+        default:
+            return "We couldn't determine your location. Please try again.";
+    }
+}
+
 function detectLocation(geolocation = typeof navigator !== "undefined" ? navigator.geolocation : null) {
+    const detectButton = $("detectLocation");
+    const setDetectButtonLabel = (label) => {
+        if (detectButton && typeof detectButton.setAttribute === "function") {
+            detectButton.setAttribute("aria-label", label);
+            detectButton.setAttribute("title", label);
+        }
+    };
+
     if (!geolocation || typeof geolocation.getCurrentPosition !== "function") {
-        showToast("Geolocation is not supported.");
-
-        setText(
-            "locationResult",
-            "Geolocation is not supported by this browser."
-        );
-        setText(
-            "geolocationCapability",
-            "Location detection is unavailable because this browser does not support geolocation."
-        );
-
+        const message = "Location detection is not supported by this browser. The map and other dashboard features remain available.";
+        clearCurrentLocation();
+        setText("locationResult", message);
+        setText("geolocationCapability", "Location detection is unavailable because this browser does not support geolocation.");
+        setDetectButtonLabel("Retry Location Detection");
+        showToast("Location detection is not supported.");
         return;
     }
 
-    setText(
-        "locationResult",
-        "Detecting your current location..."
-    );
+    setText("locationResult", "Requesting your location…");
+    setDetectButtonLabel("Detecting Location…");
 
-    geolocation.getCurrentPosition(
-        (position) => {
-            const latitude = position.coords.latitude;
-            const longitude = position.coords.longitude;
-            const accuracy = position.coords.accuracy;
+    const handleSuccess = (position) => {
+        const latitude = Number(position?.coords?.latitude);
+        const longitude = Number(position?.coords?.longitude);
+        const accuracy = Number(position?.coords?.accuracy);
 
-            currentLocation = {
-                latitude,
-                longitude,
-                accuracy,
-                timestamp: position.timestamp
-            };
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+            latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+            clearCurrentLocation();
+            setText("locationResult", "Your device returned invalid location data. The previous location was cleared. Please retry.");
+            setDetectButtonLabel("Retry Location Detection");
+            showToast("Invalid location data. Please try again.");
+            return;
+        }
 
-            ensureMapReady();
+        currentLocation = {
+            latitude,
+            longitude,
+            accuracy: Number.isFinite(accuracy) ? accuracy : null,
+            timestamp: position.timestamp
+        };
 
-            if (connectivityMap && typeof L !== "undefined") {
-                const point = [latitude, longitude];
+        ensureMapReady();
+        const locationApplied = applyCurrentLocationToMap();
 
-                connectivityMap.setView(point, 16);
+        if (!locationApplied) {
+            setText("locationResult", "Location detected, but the map is unavailable. Retry the map to show your approximate area.");
+            setMapStatus("Your location is saved for this session. Retry the map when the map service is available.", true);
+        }
 
-                if (userMarker) {
-                    userMarker.setLatLng(point);
-                } else {
-                    userMarker = L.marker(point).addTo(connectivityMap);
-                }
+        setDetectButtonLabel("Detect Location");
+        showToast(locationApplied
+            ? "Location detected successfully."
+            : "Location detected. Map display is unavailable.");
+    };
 
-                userMarker
-                    .bindPopup("Your Current Location")
-                    .openPopup();
-            }
+    const handleError = (error) => {
+        const message = getLocationErrorMessage(error);
+        clearCurrentLocation();
+        setText("locationResult", message);
+        setDetectButtonLabel("Retry Location Detection");
 
-            setText(
-                "locationResult",
-                `Location detected: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)} m)`
-            );
+        if (Number(error?.code) === 1) {
+            setText("geolocationCapability", "Location permission is blocked. Allow access in your browser site settings, then retry.");
+        }
 
-            showToast("Location detected successfully.");
-        },
+        showToast(message);
+    };
 
-        (error) => {
-            let message = "Unable to detect location.";
-
-            if (error.code === 1) {
-                message =
-                    "Location permission denied. Allow location access in your browser.";
-                setText(
-                    "geolocationCapability",
-                    "Location permission is blocked. Allow location access in browser site settings to use location detection."
-                );
-            } else if (error.code === 2) {
-                message = "Location information is unavailable.";
-            } else if (error.code === 3) {
-                message = "Location request timed out. Try again.";
-            }
-
-            setText("locationResult", message);
-            showToast(message);
-        },
-
-        {
+    try {
+        geolocation.getCurrentPosition(handleSuccess, handleError, {
             enableHighAccuracy: true,
             timeout: 20000,
             maximumAge: 0
-        }
-    );
+        });
+    } catch (error) {
+        handleError(error);
+    }
 }
 
 function saveLocation() {
@@ -4739,6 +4825,11 @@ const smartConnectivity = {
     checkBackendHealth,
     loadNetworkHistory,
     detectLocation,
+    getLocationErrorMessage,
+    initializeMap,
+    retryMapLoading,
+    applyCurrentLocationToMap,
+    clearCurrentLocation,
     checkBrowserCapabilities,
     checkStorageCapability,
     saveLocation,
@@ -4859,6 +4950,9 @@ if (typeof module !== "undefined" && module.exports) {
         applyHistoryMetricFilter,
         smartConnectivity,
         detectLocation,
+        getLocationErrorMessage,
+        initializeMap,
+        retryMapLoading,
         checkBrowserCapabilities,
         checkStorageCapability,
         resolveNetworkType,
