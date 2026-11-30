@@ -2,7 +2,7 @@ const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 
 const BASE = "http://127.0.0.1:4173";
-const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090 };
+const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090, accuracy: 35 };
 
 async function openDashboard(browser, { permission = "denied", blockTiles = false } = {}) {
   const context = await browser.newContext();
@@ -124,7 +124,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     }, TEST_LOCATION, { timeout: 15000 });
 
     await allowed.page.waitForFunction(() =>
-      /map is centered on your approximate area/i.test(
+      /location detected: 28\\.613900, 77\\.209000 \\(±35 m\\)/i.test(
         document.getElementById("locationResult")?.textContent || ""
       )
     );
@@ -138,10 +138,18 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       await allowed.page.locator(".leaflet-marker-icon").count() > 0,
       "The detected location should be represented by a map marker."
     );
-    assert.match(
-      await allowed.page.locator(".leaflet-popup-content").innerText(),
-      /your approximate current area/i
+    const popupText = await allowed.page.locator(".leaflet-popup-content").innerText();
+    assert.match(popupText, /your detected location/i);
+    assert.match(popupText, /28\\.613900, 77\\.209000/);
+    assert.match(popupText, /Accuracy: ±35 m/);
+    assert.ok(
+      await allowed.page.locator(".leaflet-overlay-pane path").count() > 0,
+      "The GPS accuracy radius should be drawn on the map."
     );
+    await allowed.page.screenshot({
+      path: "artifacts/issue-61-map-location-accuracy.png",
+      fullPage: true
+    });
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
