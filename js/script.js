@@ -707,11 +707,15 @@ function getLocationErrorMessage(error) {
 function detectLocation(geolocation = typeof navigator !== "undefined" ? navigator.geolocation : null) {
     const detectButton = $("detectLocation");
     const setDetectButtonLabel = (label) => {
-        if (detectButton) detectButton.textContent = label;
+        if (detectButton) {
+            detectButton.setAttribute("aria-label", label);
+            detectButton.setAttribute("title", label);
+        }
     };
 
     if (!geolocation || typeof geolocation.getCurrentPosition !== "function") {
         const message = "Location detection is not supported by this browser. The map and other dashboard features remain available.";
+        currentLocation = null;
         setText("locationResult", message);
         setText("geolocationCapability", "Location detection is unavailable because this browser does not support geolocation.");
         setDetectButtonLabel("Retry Location Detection");
@@ -763,6 +767,9 @@ function detectLocation(geolocation = typeof navigator !== "undefined" ? navigat
 
     const handleError = (error) => {
         const message = getLocationErrorMessage(error);
+        currentLocation = null;
+        if (connectivityMap && userMarker) connectivityMap.removeLayer(userMarker);
+        userMarker = null;
         setText("locationResult", message);
         setDetectButtonLabel("Retry Location Detection");
 
