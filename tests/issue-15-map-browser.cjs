@@ -134,7 +134,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     }, TEST_LOCATION, { timeout: 15000 });
 
     await allowed.page.waitForFunction(() =>
-      /location detected: 28\\.613900, 77\\.209000 \\(±35 m\\)/i.test(
+      /location detected: 28\.613900, 77\.209000 \(±35 m\)/i.test(
         document.getElementById("locationResult")?.textContent || ""
       )
     );
@@ -183,7 +183,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
         location.longitude === 77.2101;
     });
     await allowed.page.waitForFunction(() =>
-      /28\\.614500, 77\\.210100/.test(
+      /28\.614500, 77\.210100/.test(
         document.querySelector(".leaflet-popup-content")?.textContent || ""
       )
     );
