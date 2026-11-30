@@ -298,3 +298,69 @@ def test_history_reads_hide_expired_rows_while_bounded_cleanup_is_pending(client
     assert first_page.json()["pagination"]["total"] == 2
     assert first_page.json()["pagination"]["has_more"] is True
     assert [record["id"] for record in first_page.json()["data"]] == [inserted_ids[1]]
+
+
+
+def test_background_cleanup_continues_until_large_expired_backlog_is_physically_deleted(
+    client,
+):
+    """A backlog larger than four 250-row batches is removed from SQLite."""
+    expired_timestamp = (
+        datetime.now(timezone.utc) - timedelta(days=60)
+    ).isoformat()
+    backlog_size = (
+        main.HISTORY_RETENTION_BATCH_SIZE * main.HISTORY_RETENTION_MAX_BATCHES
+    ) + 17
+
+    connection = main.get_connection()
+    try:
+        connection.execute(
+            "UPDATE network_history_settings SET retention_days = 30 WHERE id = 1"
+        )
+        connection.executemany(
+            "INSERT INTO network_tests (timestamp) VALUES (?)",
+            [(expired_timestamp,)] * backlog_size,
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    # Saving a measurement schedules the background cleanup chain. TestClient
+    # waits for all queued background tasks before returning the response.
+    response = post_test(
+        client,
+        {
+            **VALID_TEST,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    assert response.status_code == 200
+
+    # Query SQLite directly: the history API filters expired rows, so it
+    # cannot prove that the underlying records were physically deleted.
+    connection = main.get_connection()
+    try:
+        remaining_expired = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM network_tests
+            WHERE canonical_utc(timestamp) IS NOT NULL
+              AND canonical_utc(timestamp) < ?
+            """,
+            (
+                main.to_canonical_utc(
+                    (
+                        datetime.now(timezone.utc) - timedelta(days=30)
+                    ).isoformat()
+                ),
+            ),
+        ).fetchone()[0]
+        assert remaining_expired == 0
+
+        remaining_total = connection.execute(
+            "SELECT COUNT(*) FROM network_tests"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    assert remaining_total == 1
