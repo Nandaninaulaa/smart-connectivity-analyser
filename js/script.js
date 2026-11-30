@@ -27,6 +27,7 @@ let forecastChart = null;
 let latestForecastData = null;
 let connectivityMap = null;
 let connectivityTileLayer = null;
+let mapTileLoadFailed = false;
 let userMarker = null;
 let savedMarkers = [];
 let sessionTimer = null;
@@ -252,6 +253,8 @@ function setupButtons() {
         "click",
         detectLocation
     );
+
+    $("retryMap")?.addEventListener("click", retryMapLoading);
 
     $("saveLocation")?.addEventListener(
         "click",
@@ -555,12 +558,13 @@ function initializeMap() {
         );
 
         connectivityTileLayer.on("tileerror", () => {
+            mapTileLoadFailed = true;
             console.warn("OpenStreetMap tile failed to load.");
             setMapStatus("Some map tiles could not be loaded. Check your connection and retry.", true);
         });
 
         connectivityTileLayer.on("load", () => {
-            setMapStatus("", false);
+            if (!mapTileLoadFailed) setMapStatus("", false);
         });
 
         connectivityTileLayer.addTo(connectivityMap);
@@ -586,6 +590,7 @@ function initializeMap() {
 
 function retryMapLoading() {
     if (connectivityTileLayer && connectivityMap) {
+        mapTileLoadFailed = false;
         setMapStatus("Retrying map tiles…", false);
         connectivityTileLayer.redraw();
         return;
@@ -4442,6 +4447,9 @@ const smartConnectivity = {
     checkBackendHealth,
     loadNetworkHistory,
     detectLocation,
+    getLocationErrorMessage,
+    initializeMap,
+    retryMapLoading,
     checkBrowserCapabilities,
     checkStorageCapability,
     saveLocation,
