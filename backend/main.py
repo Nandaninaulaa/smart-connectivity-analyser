@@ -478,14 +478,14 @@ def initialize_database():
         )
         # Keep this index independent of application-registered SQLite
         # functions: tools and legacy clients may open the database directly.
-        cursor.execute(
+        connection.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_network_tests_timestamp_id
             ON network_tests(timestamp, id)
             """
         )
 
-        cursor.execute(
+        connection.execute(
             """
             CREATE TABLE IF NOT EXISTS network_history_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -496,7 +496,7 @@ def initialize_database():
             """
         )
 
-        cursor.execute(
+        connection.execute(
             """
             INSERT OR IGNORE INTO network_history_settings (id, retention_days)
             VALUES (1, NULL)
