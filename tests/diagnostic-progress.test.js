@@ -81,7 +81,7 @@ test("EventSource progress is consumed and the streamed result resolves", async 
         onProgress: (...args) => updates.push(args)
     });
 
-    assert.match(instance.url, /network-quality\/stream\?profile=quick$/);
+    assert.match(instance.url, /network-quality\\/stream\\?profile=quick$/);
     instance.emit("progress", { stage: "ping", status: "started", completed: [] });
     instance.emit("progress", { stage: "ping", status: "completed", completed: ["ping"] });
     const result = { ping_ms: 14.2, packet_loss: 0 };
@@ -164,10 +164,10 @@ test("browsers without EventSource use the legacy JSON result flow", async () =>
 });
 
 
-test("network history save returns the committed record", async () => {
+test("network history save returns the committed record ID", async () => {
     const originalFetch = global.fetch;
     global.fetch = async (url, options) => {
-        assert.match(url, /\/network-test$/);
+        assert.match(url, /\\/network-test$/);
         assert.equal(options.method, "POST");
         return {
             ok: true,
@@ -176,8 +176,8 @@ test("network history save returns the committed record", async () => {
     };
 
     try {
-        const saved = await saveNetworkTest({ ping_ms: 18 });
-        assert.deepEqual(saved, { status: "success", id: 42 });
+        const savedId = await saveNetworkTest({ ping_ms: 18 });
+        assert.equal(savedId, 42);
     } finally {
         global.fetch = originalFetch;
     }
