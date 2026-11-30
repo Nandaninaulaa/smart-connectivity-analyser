@@ -2356,28 +2356,15 @@ async function startNetworkTest() {
                 // Reload from the API so expired or deleted records cannot
                 // linger in the history UI or appear in CSV exports.
                 await loadNetworkHistory();
-            }
-        }
-
-            preserveLastCompletedDiagnostic(
-                outcome,
-                currentMetrics,
-                lastTestTime
-            );
-
-            if (savedRecord) {
-                historySaved = true;
-                sessionTests.push(
-                    normalizeHistoryItem({
-                        ...entry,
-                        id: savedRecord.id
-                    })
-                );
-                updateHistoryChart(sessionTests);
-                updateSessionStatistics();
                 await loadConnectivityForecast();
             }
         }
+
+        preserveLastCompletedDiagnostic(
+            outcome,
+            currentMetrics,
+            lastTestTime
+        );
 
         const outcomeMessage = describeOutcome(profile, outcome);
         setText(
