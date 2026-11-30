@@ -277,7 +277,7 @@ if (typeof document !== "undefined") {
 }
 }
 
-async function initializeApplication() {
+async async function initializeApplication() {
     if (applicationInitialized) return;
 
     applicationInitialized = true;
