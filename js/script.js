@@ -2419,7 +2419,9 @@ function buildNetworkQualityJsonUrl(
         params.set("interface", interfaceId);
     }
 
-    const query = params.toString();
+    // Match encodeURIComponent-style URL encoding used by the legacy JSON
+    // endpoint: spaces must be %20 rather than URLSearchParams' "+".
+    const query = params.toString().replace(/\+/g, "%20");
     return `${base}/network-quality${query ? `?${query}` : ""}`;
 }
 
