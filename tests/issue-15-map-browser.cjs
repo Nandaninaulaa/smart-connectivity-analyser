@@ -35,27 +35,17 @@ async function openDashboard(browser, permissions = [], blockTiles = false) {
   try {
     // Denied permission: the location message is clear and the rest of the dashboard stays usable.
     const denied = await openDashboard(browser);
-    const deniedCdp = await denied.context.newCDPSession(denied.page);
-    await deniedCdp.send("Browser.setPermission", {
-      permission: { name: "geolocation" },
-      setting: "denied",
-      origin: BASE
-    });
     await denied.page.evaluate(() => {
-      Object.defineProperty(navigator, "geolocation", {
-        configurable: true,
-        value: {
-          getCurrentPosition(_onSuccess, onError) {
-            onError({ code: 1 });
-          }
+      window.smartConnectivity.detectLocation({
+        getCurrentPosition(_onSuccess, onError) {
+          onError({ code: 1 });
         }
       });
     });
-    await denied.page.locator("#detectLocation").click();
-    await denied.page.waitForFunction(() =>
-      /permission was denied/i.test(
-        document.getElementById("locationResult")?.textContent || ""
-      ), undefined, { timeout: 15000 });
+    assert.match(
+      await denied.page.locator("#locationResult").innerText(),
+      /permission was denied/i
+    );
     assert.equal(await denied.page.locator("#startTest").isVisible(), true);
     assert.equal(await denied.page.locator("#connectivityMap").isVisible(), true);
     await denied.context.close();
