@@ -4127,7 +4127,8 @@ async function saveNetworkTest(testData) {
         if (
             !result ||
             result.status !== "success" ||
-            !Number.isInteger(Number(result.id))
+            !Number.isSafeInteger(result.id) ||
+            result.id <= 0
         ) {
             throw new Error("The backend did not confirm that the history record was saved.");
         }
