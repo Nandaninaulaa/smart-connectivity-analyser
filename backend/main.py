@@ -1920,7 +1920,7 @@ def update_network_history_retention(
 
     cleanup_scheduled = deleted_count >= HISTORY_RETENTION_BATCH_SIZE
     if cleanup_scheduled:
-        background_tasks.add_task(cleanup_expired_history)
+        background_tasks.add_task(cleanup_expired_history, background_tasks)
 
     return {
         "status": "success",
