@@ -41,8 +41,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: issue-5-dashboard-demo
-          path: artifacts/issue-5-*.png
+          name: issue-61-map-location-demo
+          path: artifacts/issue-61-*.png
           if-no-files-found: warn
           retention-days: 30
       - name: Compile Python backend
