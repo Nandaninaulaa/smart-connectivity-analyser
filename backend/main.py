@@ -447,78 +447,45 @@ def history_database(error_message):
 
 
 def initialize_database():
-
-
-
-    connection = get_connection()
-
-
-
-    cursor = connection.cursor()
-
-
-
-    cursor.execute(
-
-        """
-
-        CREATE TABLE IF NOT EXISTS network_tests (
-
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-
-
-            timestamp TEXT NOT NULL,
-
-
-
-            download_mbps REAL,
-
-
-
-            upload_mbps REAL,
-
-
-
-            ping_ms REAL,
-
-
-
-            jitter_ms REAL,
-
-
-
-            packet_loss REAL,
-
-
-
-            network_type TEXT,
-
-
-
-            connectivity_score REAL,
-
-
-
-            latitude REAL,
-
-
-
-            longitude REAL
-
+    """Create the local history table and always release the SQLite connection."""
+    connection = None
+    try:
+        # DB_PATH is anchored to the project directory, not the process CWD.
+        # Ensure a configured/nested local data directory exists before opening it.
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        connection = get_connection()
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS network_tests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                download_mbps REAL,
+                upload_mbps REAL,
+                ping_ms REAL,
+                jitter_ms REAL,
+                packet_loss REAL,
+                network_type TEXT,
+                connectivity_score REAL,
+                latitude REAL,
+                longitude REAL
+            )
+            """
         )
-
-        """
-
-    )
-
-
-
-    connection.commit()
-
-
-
-    connection.close()
+        connection.commit()
+    except (OSError, sqlite3.Error):
+        if connection is not None:
+            try:
+                connection.rollback()
+            except sqlite3.Error:
+                logger.exception("Could not roll back network history initialization")
+        logger.exception(
+            "Could not initialize local network history database at %s",
+            DB_PATH,
+        )
+        raise
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 

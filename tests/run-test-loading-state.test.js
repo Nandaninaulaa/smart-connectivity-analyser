@@ -183,7 +183,10 @@ global.fetch = async (url) => {
     }
 
     if (String(url).includes("/network-test")) {
-        return { ok: true, json: async () => ({}) };
+        return {
+            ok: true,
+            json: async () => ({ status: "success", id: 1 }),
+        };
     }
 
     if (String(url).includes("/ai/analyze")) {

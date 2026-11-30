@@ -84,6 +84,35 @@ def test_saved_records_are_returned(client):
     assert records[0]["connectivity_score"] == VALID_TEST["connectivity_score"]
 
 
+def test_saved_history_survives_database_reinitialization(client):
+    """A committed record remains readable after SQLite is closed and reopened."""
+    saved = post_test(client, VALID_TEST)
+
+    assert saved.status_code == 200
+    saved_id = saved.json()["id"]
+    database_path = main.DB_PATH
+
+    # Verify that the API wrote to the configured on-disk database, not
+    # only to an in-memory/session cache.
+    assert database_path.is_absolute()
+    assert database_path.is_file()
+    with sqlite3.connect(database_path) as connection:
+        row = connection.execute(
+            "SELECT id, connectivity_score FROM network_tests WHERE id = ?",
+            (saved_id,),
+        ).fetchone()
+
+    assert row == (saved_id, VALID_TEST["connectivity_score"])
+
+    # Re-run startup initialization and read through a fresh API connection.
+    main.initialize_database()
+    history = client.get("/api/network-history", params={"range": "all"})
+
+    assert history.status_code == 200
+    assert [record["id"] for record in history.json()] == [saved_id]
+    assert history.json()[0]["connectivity_score"] == VALID_TEST["connectivity_score"]
+
+
 @pytest.mark.parametrize("break_database", BROKEN_DATABASES)
 @pytest.mark.parametrize("params", [{"range": "all"}, {"range": "all", "limit": 5}])
 def test_history_read_failure_returns_clean_error(
