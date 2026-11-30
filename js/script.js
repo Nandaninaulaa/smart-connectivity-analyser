@@ -714,7 +714,7 @@ function initializeMap() {
         connectivityTileLayer.on("load", () => {
             if (!mapTileLoadFailed) {
                 setMapStatus(currentLocation
-                    ? "Map ready. Your detected area is shown approximately."
+                    ? "Map ready. Your detected coordinates and reported accuracy are shown."
                     : "Map ready. Detect your location to center the map.", false);
             }
         });
