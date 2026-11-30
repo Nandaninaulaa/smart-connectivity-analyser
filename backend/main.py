@@ -51,6 +51,7 @@ import time
 import re
 
 import statistics
+import os
 from datetime import date, datetime, timedelta, timezone
 
 from backend.dns_check import check_dns
@@ -122,18 +123,29 @@ app = FastAPI(
 
 
 
+# Restrict browser access to the local frontend by default. Additional
+# trusted origins can be supplied as a comma-separated environment variable.
+DEFAULT_CORS_ORIGINS = (
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+)
+CORS_ALLOWED_ORIGINS = tuple(
+    dict.fromkeys(
+        origin.strip()
+        for origin in (
+            *DEFAULT_CORS_ORIGINS,
+            *os.getenv("CORS_ALLOWED_ORIGINS", "").split(","),
+        )
+        if origin.strip()
+    )
+)
+
 app.add_middleware(
-
     CORSMiddleware,
-
-    allow_origins=["*"],
-
-    allow_credentials=True,
-
+    allow_origins=list(CORS_ALLOWED_ORIGINS),
+    allow_credentials=False,
     allow_methods=["*"],
-
     allow_headers=["*"],
-
 )
 
 
