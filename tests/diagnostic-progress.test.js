@@ -161,3 +161,41 @@ test("browsers without EventSource use the legacy JSON result flow", async () =>
     assert.deepEqual(result, { ping_ms: 8 });
     assert.equal(requestedUrl, "http://127.0.0.1:8000/api/network-quality?profile=quick");
 });
+
+
+test("network history save returns the committed record", async () => {
+    const originalFetch = global.fetch;
+    global.fetch = async (url, options) => {
+        assert.match(url, /\/network-test$/);
+        assert.equal(options.method, "POST");
+        return {
+            ok: true,
+            json: async () => ({ status: "success", id: 42 })
+        };
+    };
+
+    try {
+        const saved = await saveNetworkTest({ ping_ms: 18 });
+        assert.deepEqual(saved, { status: "success", id: 42 });
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
+test("network history save returns null when the API rejects the write", async () => {
+    const originalFetch = global.fetch;
+    const originalError = console.error;
+    global.fetch = async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({ detail: "Could not save the network test." })
+    });
+    console.error = () => {};
+
+    try {
+        assert.equal(await saveNetworkTest({ ping_ms: 18 }), null);
+    } finally {
+        global.fetch = originalFetch;
+        console.error = originalError;
+    }
+});
