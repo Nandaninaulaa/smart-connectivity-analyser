@@ -452,103 +452,77 @@ def history_database(error_message):
 
 
 def initialize_database():
-
-
-
-    connection = get_connection()
-
-
-
-    cursor = connection.cursor()
-
-
-
-    cursor.execute(
-
-        """
-
-        CREATE TABLE IF NOT EXISTS network_tests (
-
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-
-
-            timestamp TEXT NOT NULL,
-
-
-
-            download_mbps REAL,
-
-
-
-            upload_mbps REAL,
-
-
-
-            ping_ms REAL,
-
-
-
-            jitter_ms REAL,
-
-
-
-            packet_loss REAL,
-
-
-
-            network_type TEXT,
-
-
-
-            connectivity_score REAL,
-
-
-
-            latitude REAL,
-
-
-
-            longitude REAL
-
-        )
-
-        """
-
-    )
-
-
-
-    # Keep this index independent of application-registered SQLite
-    # functions: tools and legacy clients may open the database directly.
-    cursor.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_network_tests_timestamp_id
-        ON network_tests(timestamp, id)
-        """
-    )
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS network_history_settings (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            retention_days INTEGER CHECK (
-                retention_days IS NULL OR retention_days BETWEEN 1 AND 3650
+    """Create the local history table and always release the SQLite connection."""
+    connection = None
+    try:
+        # DB_PATH is anchored to the project directory, not the process CWD.
+        # Ensure a configured/nested local data directory exists before opening it.
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        connection = get_connection()
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS network_tests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                download_mbps REAL,
+                upload_mbps REAL,
+                ping_ms REAL,
+                jitter_ms REAL,
+                packet_loss REAL,
+                network_type TEXT,
+                connectivity_score REAL,
+                latitude REAL,
+                longitude REAL
             )
+            """
         )
-        """
-    )
-    cursor.execute(
-        """
-        INSERT OR IGNORE INTO network_history_settings (id, retention_days)
-        VALUES (1, NULL)
-        """
-    )
+        # Keep this index independent of application-registered SQLite
+        # functions: tools and legacy clients may open the database directly.
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_network_tests_timestamp_id
+            ON network_tests(timestamp, id)
+            """
+        )
 
-    connection.commit()
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS network_history_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                retention_days INTEGER CHECK (
+                    retention_days IS NULL OR retention_days BETWEEN 1 AND 3650
+                )
+            )
+            """
+        )
 
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO network_history_settings (id, retention_days)
+            VALUES (1, NULL)
+            """
+        )
 
+        connection.commit()
 
-    connection.close()
+    except (OSError, sqlite3.Error):
+        if connection is not None:
+            try:
+                connection.rollback()
+            except sqlite3.Error:
+                logger.exception(
+                    "Could not roll back network history initialization"
+                )
+
+        logger.exception(
+            "Could not initialize local network history database at %s",
+            DB_PATH,
+        )
+        raise
+
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 

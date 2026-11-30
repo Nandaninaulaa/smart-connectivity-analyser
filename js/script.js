@@ -2333,29 +2333,31 @@ async function startNetworkTest() {
             longitude: currentLocation?.longitude ?? null
         };
 
-        const localHistoryItem = normalizeHistoryItem(entry);
-        sessionTests.push(localHistoryItem);
+        // Do not add a measurement to visible history until SQLite confirms
+        // that the backend committed it.
+        let historySaved = outcome?.state === "error";
 
-        updateHistoryChart(sessionTests);
-        updateSessionStatistics();
-        // Do not save an empty record when every check failed.
         if (outcome?.state !== "error") {
             const savedId = await saveNetworkTest(entry);
-            const localHistoryIndex = sessionTests.indexOf(localHistoryItem);
-            if (savedId !== null) {
-                if (localHistoryIndex >= 0) {
-                    sessionTests[localHistoryIndex] = normalizeHistoryItem({
-                        ...entry,
-                        id: savedId
-                    });
-                }
 
-                // Saving a record schedules bounded retention cleanup on the
-                // backend. Reload from the API so expired rows removed or
-                // hidden by the active retention policy cannot linger in the
-                // history UI or be included in the next CSV export.
+            if (savedId !== null) {
+                historySaved = true;
+
+                const localHistoryItem = normalizeHistoryItem({
+                    ...entry,
+                    id: savedId
+                });
+
+                sessionTests.push(localHistoryItem);
+
+                updateHistoryChart(sessionTests);
+                updateSessionStatistics();
+
+                // Reload from the API so expired or deleted records cannot
+                // linger in the history UI or appear in CSV exports.
                 await loadNetworkHistory();
             }
+        }
 
             preserveLastCompletedDiagnostic(
                 outcome,
@@ -2363,17 +2365,38 @@ async function startNetworkTest() {
                 lastTestTime
             );
 
-            await loadConnectivityForecast();
-     }
+            if (savedRecord) {
+                historySaved = true;
+                sessionTests.push(
+                    normalizeHistoryItem({
+                        ...entry,
+                        id: savedRecord.id
+                    })
+                );
+                updateHistoryChart(sessionTests);
+                updateSessionStatistics();
+                await loadConnectivityForecast();
+            }
+        }
 
-        setText("testMessage", describeOutcome(profile, outcome));
+        const outcomeMessage = describeOutcome(profile, outcome);
+        setText(
+            "testMessage",
+            outcome?.state !== "error" && !historySaved
+                ? `${outcomeMessage} The diagnostic completed, but it could not be saved to local history. Check that the backend is running and try again.`
+                : outcomeMessage
+        );
 
         showToast(
             outcome?.state === "partial"
-                ? "Test finished with some failed checks."
+                ? historySaved
+                    ? "Test finished with some failed checks and was saved."
+                    : "Test finished, but its history could not be saved."
                 : outcome?.state === "error"
                     ? "Diagnostic failed."
-                    : "Network test completed."
+                    : historySaved
+                        ? "Network test completed and saved to history."
+                        : "Network test completed, but history could not be saved."
         );
         
 
@@ -4394,39 +4417,40 @@ async function saveNetworkTest(testData) {
             `${API_BASE}/network-test`,
             {
                 method: "POST",
-
                 headers: {
                     "Content-Type": "application/json"
                 },
-
                 body: JSON.stringify(testData)
             }
         );
 
-        if (response.ok) {
-            const saved = await response.json();
-            const savedId = Number(saved.id);
-            console.log("Network test saved to backend.");
-            return Number.isSafeInteger(savedId) && savedId > 0
-                ? savedId
-                : null;
+        const result = await response.json().catch(() => null);
+
+        if (!response.ok) {
+            throw new Error(
+                result?.detail ||
+                result?.message ||
+                `Network history API returned ${response.status}`
+            );
         }
 
-        console.warn(
-            "POST /network-test returned:",
-            response.status
-        );
-        return null;
+        if (
+            !result ||
+            result.status !== "success" ||
+            !Number.isSafeInteger(result.id) ||
+            result.id <= 0
+        ) {
+            throw new Error(
+                "The backend did not confirm that the history record was saved."
+            );
+        }
 
+        console.log("Network test saved:", result.id);
+        return result.id;
     } catch (error) {
-        console.warn(
-            "Could not save network test:",
-            error.message
-        );
+        console.warn("Could not save network test:", error.message);
         return null;
     }
-
-
 }
 function exportDiagnosticToJSON() {
     if (!lastCompletedDiagnostic) {
@@ -4819,6 +4843,7 @@ if (typeof module !== "undefined" && module.exports) {
         formatDiagnosticProgress,
         buildNetworkQualityStreamUrl,
         buildNetworkQualityJsonUrl,
+        saveNetworkTest,
         requestNetworkQualityWithProgress,
         evaluateProfileResult,
         loadDiagnosticProfiles,
