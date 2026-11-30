@@ -157,7 +157,7 @@ function setAlertThresholdInputs(values) {
 
 async function loadAlertThresholds() {
     try {
-        const response = await fetch(\`\${API_BASE}/alert-thresholds\`, { cache: "no-store" });
+        const response = await fetch(`${API_BASE}/alert-thresholds`, { cache: "no-store" });
         if (!response.ok) throw new Error("Could not load saved alert thresholds.");
         const data = await response.json();
         alertThresholds = validateAlertThresholds(data.thresholds);
@@ -179,14 +179,14 @@ async function saveAlertThresholds() {
         };
         const empty = Object.entries(raw).find(([, value]) => String(value).trim() === "");
         if (empty) {
-            throw new Error(\`\${empty[0]} is required; enter a number before saving.\`);
+            throw new Error(`${empty[0]} is required; enter a number before saving.`);
         }
 
         const candidate = Object.fromEntries(
             Object.entries(raw).map(([name, value]) => [name, Number(value)])
         );
         const normalized = validateAlertThresholds(candidate);
-        const response = await fetch(\`\${API_BASE}/alert-thresholds\`, {
+        const response = await fetch(`${API_BASE}/alert-thresholds`, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(normalized)
@@ -209,7 +209,7 @@ async function saveAlertThresholds() {
 
 async function resetAlertThresholds() {
     try {
-        const response = await fetch(\`\${API_BASE}/alert-thresholds/reset\`, { method: "POST" });
+        const response = await fetch(`${API_BASE}/alert-thresholds/reset`, { method: "POST" });
         const data = await response.json();
         if (!response.ok) {
             throw new Error(typeof data.detail === "string" ? data.detail : "Could not reset alert thresholds.");
@@ -536,8 +536,8 @@ function applyConnectivityStatusIndicator(score = currentMetrics.score) {
         if (dot.dataset) {
             dot.dataset.status = indicator.status.toLowerCase();
         }
-        dot.setAttribute?.("aria-label", \`Connectivity status: \${indicator.status}\`);
-        dot.setAttribute?.("title", \`Connectivity status: \${indicator.status}\`);
+        dot.setAttribute?.("aria-label", `Connectivity status: ${indicator.status}`);
+        dot.setAttribute?.("title", `Connectivity status: ${indicator.status}`);
     }
 
     const statusEl = typeof $ === "function" ? $("status") : null;
