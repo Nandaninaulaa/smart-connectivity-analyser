@@ -50,22 +50,10 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
   await page.locator("#detectLocation").waitFor({ state: "visible" });
 
   if (permission === "denied") {
-    // Apply the denied permission after navigation so Chromium has the
-    // target origin registered in this isolated browser context.
-    const pageCdp = await context.newCDPSession(page);
-    const { targetInfo } = await pageCdp.send("Target.getTargetInfo");
-    const browserContextId = targetInfo.browserContextId;
-    assert.ok(browserContextId, "Expected an isolated Chromium browser context.");
-
-    const browserCdp = await browser.newBrowserCDPSession();
-    await browserCdp.send("Browser.setPermission", {
-      permission: { name: "geolocation" },
-      setting: "denied",
-      origin: BASE,
-      browserContextId
-    });
-    await browserCdp.detach();
-    await pageCdp.detach();
+    // An explicit empty grant list tells Chromium to reject all permissions
+    // for this origin; an empty permissions option on newContext would leave
+    // the browser at its default prompt state.
+    await context.grantPermissions([], { origin: BASE });
   }
 
   return { context, page, getTileRequests: () => tileRequests };
