@@ -506,7 +506,7 @@ function applyConnectivityStatusIndicator(score = currentMetrics.score) {
         isTesting: testInProgress
     });
 
-    if (!isDeviceOffline()) {
+    if (!isDeviceOffline() && !testInProgress) {
         const thresholdStatus = classifyNetworkQuality({
             latency_ms: currentMetrics.ping,
             jitter_ms: currentMetrics.jitter,
