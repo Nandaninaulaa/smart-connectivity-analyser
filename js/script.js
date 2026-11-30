@@ -707,7 +707,7 @@ function getLocationErrorMessage(error) {
 function detectLocation(geolocation = typeof navigator !== "undefined" ? navigator.geolocation : null) {
     const detectButton = $("detectLocation");
     const setDetectButtonLabel = (label) => {
-        if (detectButton) {
+        if (detectButton && typeof detectButton.setAttribute === "function") {
             detectButton.setAttribute("aria-label", label);
             detectButton.setAttribute("title", label);
         }
