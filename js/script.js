@@ -4527,6 +4527,7 @@ if (typeof module !== "undefined" && module.exports) {
         formatDiagnosticProgress,
         buildNetworkQualityStreamUrl,
         buildNetworkQualityJsonUrl,
+        saveNetworkTest,
         requestNetworkQualityWithProgress,
         evaluateProfileResult,
         loadDiagnosticProfiles,
