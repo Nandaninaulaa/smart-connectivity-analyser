@@ -1,502 +1,369 @@
-# 🌐 Smart Internet Connectivity Analyser
+# Smart Internet Connectivity Analyser
 
-<p align="center">
-  <strong>Monitor • Analyse • Predict • Improve</strong>
-</p>
+A browser-based dashboard and FastAPI service for measuring internet connectivity, inspecting network diagnostics, tracking historical performance, and exploring experimental prediction and anomaly-analysis models.
 
-<p align="center">
-  A web application for monitoring internet connectivity, analysing network performance, visualising historical measurements, and exploring experimental AI-powered analysis.
-</p>
+- **Live application:** https://smart-connectivity-analyser.onrender.com/
+- **Source repository:** https://github.com/saurabhwagh01/smart-connectivity-analyser
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Diagnostic progress contract:** [docs/diagnostic-progress.md](docs/diagnostic-progress.md)
+- **Diagnostic JSON export notes:** [docs/diagnostic-json-export.md](docs/diagnostic-json-export.md)
+- **Model benchmark notes:** [docs/model-benchmark.md](docs/model-benchmark.md)
 
-<p align="center">
-  <a href="https://smart-connectivity-analyser.onrender.com/">
-    <img src="https://img.shields.io/badge/LIVE-DEMO-brightgreen?style=for-the-badge" alt="Live Demo">
-  </a>
-  <a href="https://github.com/saurabhwagh01/smart-connectivity-analyser">
-    <img src="https://img.shields.io/badge/GITHUB-REPOSITORY-black?style=for-the-badge&logo=github" alt="GitHub Repository">
-  </a>
-  <img src="https://img.shields.io/badge/WoCS-2026-blueviolet?style=for-the-badge" alt="Winter of Code 2026">
-</p>
+## What the application does
 
----
+The project combines a static web dashboard with a Python API. The browser runs download and upload speed measurements, renders the dashboard and charts, and requests backend diagnostics. The FastAPI service runs server-side checks, validates and stores measurement records in SQLite, and exposes history and model-analysis endpoints.
 
-## 📌 About the Project
+### Connectivity diagnostics
 
-**Smart Internet Connectivity Analyser** is a web-based application designed to help users understand their internet connection through network measurements, historical performance charts, geographical visualisation, and machine-learning-based analysis.
+- Measures download and upload throughput in the browser using the Cloudflare speed-test service.
+- Measures latency, jitter, and packet loss using backend probes. When ICMP ping cannot be used, the backend can fall back to timed TCP connection probes; the response identifies the measurement method.
+- Checks backend-host DNS resolution and outbound IPv4/IPv6 reachability.
+- Supports automatic network routing and, where the operating system and interface binding support it, selection of a connected network interface.
+- Offers **quick**, **detailed**, and **stability** diagnostic profiles.
+- Streams diagnostic stage updates to the dashboard using Server-Sent Events (SSE).
+- Represents failed or unavailable measurements as unavailable (null/failed status), rather than inventing a successful zero measurement.
+- Shows a measurement that could not be obtained (missing, failed, negative, out of range or not a number) as "Unavailable" and stores it as `null`. It is never turned into `0` and is left out of session averages, peak speed and the history chart, while a real measured `0` stays `0`. After a live test in which some measurements failed, the dashboard lists them (for example "Could not measure ping and jitter.").
 
-The application combines a web frontend with a FastAPI backend and SQLite storage for network test records. It also includes AI components for connectivity prediction and anomaly detection.
+### History and dashboard
 
-### 💡 Why This Project Matters
+- Saves validated network-test records in a local SQLite database.
+- Displays historical measurements and performance charts, with date, range, score, and pagination filters.
+- Supports configurable history retention from 1 to 3,650 days, or null to keep records indefinitely.
+- Supports deleting selected history records or clearing all local history.
+- Performs expired-history cleanup in bounded batches and continues cleanup in background passes when a backlog remains.
+- Includes connectivity scoring, application-readiness estimates, and a location map using Leaflet and OpenStreetMap tiles.
 
-Internet connectivity can vary because of network congestion, signal conditions, and other factors. This project brings network measurements, historical records, visualisations, and experimental AI analysis together in one dashboard to make network performance easier to understand.
+### AI and forecasting
 
-## ✨ Features
+- Provides a HistGradientBoosting-based connectivity prediction component.
+- Provides a Transformer Autoencoder-based anomaly detector with optional validation-based threshold calibration.
+- Provides a multi-horizon connectivity forecast for supported metrics (default horizons: 1h, 6h, and 24h).
+- Exposes model readiness and diagnostic metadata through the AI status endpoint.
 
-- 📡 **Network Monitoring:** Measure and display supported network metrics such as download speed, upload speed, ping, jitter, and packet loss.
-- 📊 **Performance Dashboard:** View network metrics and a connectivity score.
-- 📈 **Network History:** Store test records and visualise performance trends.
-- 🗺️ **Connectivity Map:** Explore geographical visualisation using Leaflet and OpenStreetMap.
-- 🤖 **AI Connectivity Prediction:** Estimate connectivity quality using the project's prediction component.
-- 🔍 **Anomaly Detection:** Use a Transformer Autoencoder to calculate reconstruction errors and flag records that exceed a configured threshold.
-- 🗄️ **Data Persistence:** Store supported network test records in an SQLite database.
-- ⚡ **REST API:** Access network measurements, history, prediction, and anomaly analysis through FastAPI endpoints.
-- ♿ **Accessibility:** Use the dashboard with a keyboard, labelled controls, visible focus indicators, accessible charts and progress indicators, and screen-reader announcements for status and error messages.
-- 📡 **Live diagnostic progress:** Follow the real status of ping, DNS, bandwidth and IPv4/IPv6 checks. See [diagnostic progress and streaming behaviour](docs/diagnostic-progress.md) for the event contract and fallback.
+**Important limitations:** AI prediction and anomaly detection are experimental and depend on the quality, completeness, and volume of locally collected history. Anomaly detection is not a security or fault diagnosis guarantee and has not been fully validated against a comprehensive labelled dataset. Forecasts are estimates, not guarantees. Model endpoints may return an unavailable response when model artifacts or sufficient complete records are missing.
 
-> **AI limitations:** Prediction and anomaly detection are experimental. Their performance must be evaluated on suitable test data. Anomaly detection requires validation against labelled normal and anomalous examples. Results may be unavailable when there are not enough complete records.
+### Browser experience and accessibility
 
-## 🖥️ Application Screenshots
+The dashboard is responsive and includes labelled controls, keyboard-operable interactive elements, visible focus styles, semantic headings, accessible chart descriptions, and live status announcements. Location detection is user-initiated and depends on browser geolocation support and permission. Browser geolocation generally requires HTTPS or localhost. Saved map points use browser storage; storage restrictions can disable that optional capability without disabling the API diagnostics.
 
-Save screenshots in the `screenshots/` directory using these exact filenames. Remove any image entry until its file exists.
+## What is not currently exposed as a feature
 
-### Dashboard
+The current application does **not** provide user-configurable network-quality alert thresholds or a configurable automatic retry policy for transient probes. Do not interpret the anomaly detector's model threshold as a user-facing connectivity alert threshold. The backend's TCP fallback is a different probe method, not a retry policy.
 
-![Smart Internet Connectivity Analyser Dashboard](screenshots/dashboard.png)
+## Technology stack
 
-### Network History
-
-![Network History and Performance Charts](screenshots/network-history.png)
-
-### Connectivity Map
-
-![Connectivity Map](screenshots/connectivity-map.png)
-
-### AI Analysis
-
-![AI Prediction and Anomaly Analysis](screenshots/ai-analysis.png)
-
-## 🛠️ Technology Stack
-
-| Category | Technologies |
+| Area | Current implementation |
 |---|---|
-| Frontend | HTML, CSS, JavaScript |
-| Backend | Python, FastAPI |
-| Database | SQLite |
-| Machine Learning | scikit-learn, PyTorch |
-| Data Visualisation | Chart.js |
-| Mapping | Leaflet, OpenStreetMap |
-| Server | Uvicorn |
-| Deployment | Render |
-| Version Control | Git, GitHub |
+| Frontend | HTML, CSS, vanilla JavaScript |
+| Styling and icons | Tailwind CSS CDN, custom CSS, Font Awesome |
+| Charts | Chart.js |
+| Map | Leaflet 1.9.4 and OpenStreetMap tiles |
+| Backend API | Python, FastAPI, Pydantic, Uvicorn |
+| Persistence | SQLite |
+| Network/interface utilities | Python standard library and psutil |
+| Machine learning | NumPy, scikit-learn, PyTorch |
+| Python tests | pytest and the httpx2 test dependency |
+| JavaScript tests | Node.js built-in test runner |
+| Browser tests | Playwright with Chromium (installed separately) |
 
-## 🏗️ Architecture
+Frontend libraries are loaded from their CDN URLs in index.html; they are not installed through npm. Python dependencies are pinned in requirements.txt, with test dependencies in requirements-dev.txt.
 
-```mermaid
+## Architecture
+
+~~~mermaid
 flowchart TD
-    A[User / Browser] --> B[HTML, CSS and JavaScript]
-    B --> C[FastAPI Backend]
-    C --> D[Network Measurements]
-    C --> E[SQLite Database]
-    C --> F[AI Connectivity Prediction]
-    C --> G[Transformer Autoencoder]
-    E --> H[Historical Charts]
-    F --> I[Prediction Results]
-    G --> J[Anomaly Analysis]
-    D --> B
-    H --> B
-    I --> B
-    J --> B
-```
-
-### 🔄 How It Works
-
-1. The user opens the application and runs a network test.
-2. The frontend communicates with the backend where required.
-3. Supported test records are stored in SQLite.
-4. Historical records are retrieved for dashboard charts.
-5. AI components process available network data when sufficient complete records are available.
-6. The frontend displays the available results.
-
-## 📋 Prerequisites
-
-Before running the project locally, make sure you have:
-
-- Python compatible with the dependencies listed in `requirements.txt`.
-- pip, the Python package installer.
-- Git.
-- Node.js 18 or newer for JavaScript tests and the complete Python test suite.
-- A modern web browser.
-- Visual Studio Code or another code editor (VS Code Live Server is recommended for the frontend).
-
-### Browser capabilities
-
-The dashboard checks only the browser features used by its location tools:
-
-- Location detection requires the Geolocation API and a secure context (HTTPS or localhost). The browser asks for permission when location detection is requested. If permission is denied, allow location access in the browser's site settings and try again. Browsers that do not expose geolocation cannot use location detection.
-- Saving map points requires writable browser local storage. Private browsing policies, disabled storage, or a full storage quota can make this unavailable; the dashboard reports this without disabling network tests, history, or other sections.
-
-These checks do not collect browser fingerprinting data or access location before the user selects **Detect Location**. Optional browser permission-state reporting may be unavailable; the result of the location request remains the source of truth.
-
-**Python compatibility:** PyTorch and other dependencies may have operating-system and Python-version requirements. If installation fails, check the dependency versions and use a supported Python environment.
-
-## 🚀 Getting Started
-
-### 1. Clone the Repository
-
-```bash
-git clone https://github.com/saurabhwagh01/smart-connectivity-analyser.git
-cd smart-connectivity-analyser
-```
-
-### 2. Set Up the Python Environment
-
-Create a virtual environment before installing dependencies.
-
-**Windows PowerShell:**
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-If PowerShell blocks activation, use the virtual environment's Python executable directly for subsequent commands.
-
-**macOS / Linux:**
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-### 3. Install Backend Dependencies
-
-From the project root, run:
-
-```bash
-python -m pip install -r requirements.txt
-```
-
-If you are using the Windows activation fallback, run:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-### 4. Start the Backend
-
-From the project root, run:
-
-```bash
-python -m uvicorn backend.main:app --reload
-```
-
-If PowerShell activation is blocked, use the virtual environment's Python executable:
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload
-```
-
-The FastAPI backend should now be available at:
-
-- **API health check:** [http://127.0.0.1:8000/api/health](http://127.0.0.1:8000/api/health)
-- **Interactive API documentation:** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-Keep the backend terminal running while using the frontend.
-
-### 5. Open the Frontend
-
-The frontend is a static web application.
-
-1. Open the project folder in Visual Studio Code.
-2. Open `index.html`.
-3. Start the page using the VS Code Live Server extension.
-4. Open the local URL provided by Live Server in your browser.
-
-The frontend and backend may run on different local ports.
-
-**API configuration:** By default, the frontend sends API requests to:
-
-```text
-http://127.0.0.1:8000/api
-```
-
-The API base URL can be overridden by setting `window.API_BASE` before `js/script.js` loads.
-
-Make sure the backend is running before using frontend features that require API requests.
-
-**AI features:** Predictions and anomaly analysis may require the expected model files and sufficient complete network records. Check the AI status endpoint if these features are unavailable.
-
-## 🔌 API Endpoints
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/health` | Check backend health |
-| GET | `/api/health/live` | Check that the API process is responding |
-| GET | `/api/health/ready` | Check whether required dependencies are available |
-| GET | `/api/ping` | Check basic API connectivity |
-| GET | `/api/network-quality` | Measure network quality using the backend ping test |
-| GET | `/api/dns-check` | Check whether the backend server can resolve a fixed hostname |
-| GET | `/api/network-protocols` | Check IPv4 and IPv6 connectivity independently |
-
-| GET | `/api/diagnostic-profiles` | List the available diagnostic profiles |
-| GET | `/api/network-quality` | Measure network quality using the backend ping test. Optional `?profile=<id>` runs a diagnostic profile |
-| POST | `/api/network-test` | Submit/save a network test record |
-| GET | `/api/network-history` | Retrieve historical network records |
-| DELETE | `/api/network-history` | Delete saved network history |
-| GET | `/api/ai/status` | Check AI model status |
-| GET | `/api/ai/prediction` | Request a connectivity prediction |
-| GET | `/api/ai/anomaly` | Analyse the latest complete record for anomalies |
-| GET | `/api/ai/analyze` | Request combined AI analysis |
-
-For request schemas and interactive endpoint testing, open `/docs` while the local backend is running.
-
-`/api/health/live` returns `200 {"status":"alive"}` while the API process is running. `/api/health/ready` returns `200` when the existing SQLite history database is usable and `503` when it is not; its response contains `checks.database` and `optional.ai_models`. AI model availability is reported but does not change the status code, and neither endpoint runs network tests or model training.
-
-`GET /api/dns-check` reports whether the backend server can resolve a fixed public hostname and the lookup duration when available. The dashboard shows success, timeout, and resolver failure states alongside the network measurements. This diagnostic describes the backend host's resolver; it does not test the browser device's DNS settings.
-`GET /api/network-protocols` reports a top-level `connected` flag and independent `ipv4` and `ipv6` results for the backend server's outbound network. Each protocol has a `status` of `available`, `unavailable`, or `unsupported`; unavailable results use a safe `reason` such as `dns_failure`, `timeout`, or `connection_failure`. The check uses a fixed hostname and HTTPS port, and it does not change the existing `/api/network-quality` response. This is a reachability probe for the backend host; it does not verify every destination or measure the browser device's ISP route.
-
-`POST /api/network-test` validates its input and returns `422` with details for invalid requests:
-
-- At least one measurement (`download_mbps`, `upload_mbps`, `ping_ms`, `jitter_ms`, `packet_loss`, `connectivity_score`) is required. Any unavailable measurement may be `null`.
-- Speeds, ping, and jitter must not be negative. `packet_loss` and `connectivity_score` must be between 0 and 100.
-- `NaN`, `Infinity`, and boolean values are rejected.
-- `timestamp` must be an ISO 8601 date-time. If it is omitted, the current server time is used.
-
-**Timestamps:** records are stored in one canonical UTC form, the format of JavaScript's `toISOString()` (for example `2026-11-02T04:30:00.000Z`). A timestamp with an offset such as `+05:30` is converted to the same instant in UTC. A timestamp without `Z` or an offset is read as the server's local time, which is how older versions of the backend stored records. `GET /api/network-history` returns timestamps in the same UTC form, filters `range`, `start_date` and `end_date` by UTC instant (dates are UTC calendar days), and orders records by UTC instant, then by `id`. Existing records are never rewritten; a stored value that is not a valid date-time is still returned as stored, after all other records, but is left out of time filters and AI training data. The logic lives in `backend/timestamps.py`.
-- `latitude` (-90 to 90) and `longitude` (-180 to 180) must be provided together.
-- `network_type` is limited to 50 characters.
-
-> ⚠️ **Caution:** The history deletion endpoint can permanently remove saved network history. Use it only when you intentionally want to clear the records.
-
-## 🤖 AI Components
-## 🩺 Diagnostic Profiles
-
-Choose how deep a network test goes. The profile definitions live in one
-validated config (`backend/diagnostic_profiles.py`) and are served to the
-frontend by `GET /api/diagnostic-profiles`, so the frontend and backend always
-agree on which measurements run.
-
-| Profile | Purpose | Checks | Approx. time |
-|---|---|---|---|
-| Standard Test *(default)* | The original test, unchanged | Ping, jitter, packet loss, download, upload | Varies |
-| `quick`: Quick Check | Fast status check | Latency (ping), packet loss | ~5 s |
-| `detailed`: Detailed Diagnosis | Deeper investigation | Ping, jitter, packet loss, download, upload | ~40 s |
-| `stability`: Stability Test | Consistency over a longer run | Ping, jitter, packet loss (40 packets) | ~45 s |
-
-Download and upload speeds are measured in the browser (Cloudflare speed
-test). The other checks are measured by the backend ping command. If the
-server cannot run `ping` (for example, hosted servers without a ping binary
-or ICMP permission), the backend times TCP connections to `1.1.1.1:443`
-instead and counts failed connections as lost probes. The response's
-`method` field is `icmp` or `tcp` so you can tell which was used. If every
-probe fails, the endpoint returns `503` instead of reporting 100% loss.
-
-The dashboard shows the method under the packet loss value. A TCP result is
-labelled "TCP connection failures, not ICMP packet loss", because the share
-of failed TCP connections is an estimate and not ICMP packet loss. Results
-restored from saved history have no recorded method and show no label.
-
-**Using a profile:** `GET /api/network-quality?profile=quick`. Without the
-`profile` parameter the endpoint behaves exactly as before, so existing callers
-keep working. An unknown profile returns `400` with the list of valid profile
-ids.
-
-Each check in a profile response reports `ok` or `failed` (or `client_side` for
-checks the browser measures). A failed check returns `null` instead of a made-up
-value, and every response includes `measured_at`, so old or simulated numbers are
-never shown as fresh results.
-### Connectivity Prediction
-
-The application includes a HistGradientBoosting-based prediction component that estimates connectivity quality from available network data. Predictions depend on the available training records and input completeness, so treat them as estimates rather than guaranteed future performance.
-
-The model is trained at startup and refreshed automatically when new complete records arrive. Each training run records a fingerprint of the complete, valid records it used. `GET /api/ai/prediction` retrains only when that data has changed, so it does not retrain on every request, and incomplete or invalid records never trigger a retrain. Concurrent requests share a single retrain. If records are added or deleted while a model trains, the outdated model is discarded and training is retried on the latest data. If the data keeps changing, the previous model stays in use and is reported as stale. The final data check and the model swap run under a lock that saving and deleting records also hold, so no record can be committed between that check and publication. Records written by another process are not covered by this lock, but they are detected on the next request. If retraining fails, or there are no longer enough records, the last successfully trained model keeps serving and is reported as stale. `/api/ai/status` and the `model_status` field of the prediction response show `stale`, `training_data_version`, `training_records` and `last_refresh_error`.
-
-### Anomaly Detection
-
-The application includes a Transformer Autoencoder that reconstructs network measurements and calculates a reconstruction error. The error is compared with a configured threshold to flag potentially unusual records.
-
-The detector has not yet been fully validated against labelled normal and anomalous examples.
-
-#### Threshold calibration
-
-`python backend/calibrate_anomaly.py` calibrates the threshold on data the model has not seen:
-
-1. Complete records are kept in chronological (UTC) order. The earliest 80% train the autoencoder and its scaler. The latest 20% are held out for validation, so no future record is used for training.
-2. Reconstruction errors are calculated on the held-out validation records.
-3. The threshold is computed from those validation errors with a configurable strategy:
-   - `percentile` (default, `--q 95`): the q-th percentile of validation errors. It makes no assumption about how errors are distributed, and by construction about (100 − q)% of normal validation records lie above it.
-   - `mean_std` (`--k 2`): mean + k·std, the previous method. It is only well founded for roughly Gaussian errors, and reconstruction errors are non-negative and right-skewed.
-   - `mad` (`--k 3`): median + k·1.4826·MAD, a robust version of `mean_std` that a few outliers hardly move.
-4. A report (`backend/anomaly_calibration_report.json`) records:
-   - training and validation counts and periods;
-   - error distributions;
-   - the selected threshold and how many records exceed it;
-   - a comparison of the strategies, including their stability across chronological validation folds;
-   - limitations.
-   
-   With `--labels labels.json` (timestamps mapped to `true`/`false`), it also reports precision, recall, F1, false positives and false negatives. Without labels, these metrics are not calculated.
-
-`q` must be between 0 and 100, and `k` must be a finite, non-negative number. A threshold that would be negative or non-finite is rejected before any training.
-
-By default the script only writes the report. `--save` publishes a new artifact set. It writes the model, scaler and calibration into a new directory, `backend/models/anomaly/<version>/`. Only once all three are complete does it switch to them, with a single atomic replace of `backend/models/anomaly/current.json`. That manifest records the SHA-256 of the set's model and scaler files.
-
-An interrupted save therefore leaves the previous set in service. The backend never serves a set whose files don't match the manifest. The two newest sets are kept. Until a set has been published, the backend uses the original `backend/models/anomaly_autoencoder.pt` and `scaler.json`.
-
-The calibration also stores the SHA-256 of its model and scaler. The backend uses the calibrated threshold only when both still match. Otherwise it falls back to the previous in-sample `mean + 2·std` threshold. `/api/ai/status` and `/api/ai/anomaly` report which one is in use (`threshold_source`, `threshold_method`), and `/api/ai/status` also reports the served `artifact_version`.
-
-`python backend/evaluate_ai.py` evaluates offline without changing any served files. It keeps the latest 20% of records as an independent test set. The earlier records are split chronologically into training records (model and scaler) and validation records (threshold calibration). Each strategy's threshold is computed on the validation errors only, then scored on the test errors (`threshold_calibration` in `backend/ai_evaluation_results.json`). Records are ordered by their real UTC instant, as in the backend.
-
-## 🧪 Testing and Verification
-
-The project includes Python tests, JavaScript frontend unit tests, and Playwright browser tests. Run the relevant test suites after making changes.
-
-### 1. Python Backend Tests
-
-Install the development dependencies from the project root:
-
-```bash
-python -m pip install -r requirements-dev.txt
-```
-
-Run the complete Python test suite:
-
-```bash
-python -m pytest tests
-```
-
-To run an individual test file:
-
-```bash
-python -m pytest tests/test_network_test_validation.py
-```
-
-**Note:** The complete Python test suite also includes a wrapper that executes the JavaScript metric-formatting tests. Node.js must therefore be available when running the complete suite.
-
-### 2. JavaScript Frontend Unit Tests
-
-Node.js 18 or newer is required. These tests use Node.js's built-in test runner and do not require additional npm packages.
-
-Run all default frontend unit tests from the project root:
-
-```bash
-npm test
-```
-
-This runs the following test files:
-
-- `tests/connectivity-score.test.js`
-- `tests/metric_formatting.test.js`
-- `tests/history-filters.test.js`
-
-To run an individual test file:
-
-```bash
-node --test tests/connectivity-score.test.js
-node --test tests/metric_formatting.test.js
-node --test tests/history-filters.test.js
-```
-
-### 3. Playwright Browser Tests
-
-Browser scenario tests use Playwright and Chromium. They cover dashboard empty states, API errors, populated history, and AI fallback behaviour.
-
-Install Playwright and its Chromium browser:
-
-```bash
-npm install --no-save playwright
-npx playwright install chromium
-```
-
-Run the browser tests:
-
-```bash
-npm run test:browser
-```
-
-On Linux systems that need additional browser dependencies, use:
-
-```bash
-npx playwright install --with-deps chromium
-```
-
-### 4. Manual Verification
-
-When applicable, verify the following before submitting changes:
-
-- Start the backend and check `/api/health`.
-- Verify that network test records can be saved and retrieved.
-- Check that historical charts display available records.
-- Test AI endpoints with sufficient complete records.
-- Confirm that unavailable measurements are not silently treated as real zero values.
-- Check browser developer tools and backend output for errors.
-
-For research or performance claims, use a reproducible test split and suitable baseline methods. Report only metrics that have actually been measured.
-
-## 📁 Project Structure
-
-```text
+    Browser["Browser dashboard<br/>HTML, CSS, JavaScript"]
+    UI["Charts, history, map,<br/>diagnostic progress"]
+    API["FastAPI application"]
+    Probe["Network probes<br/>ping / TCP fallback / DNS / IPv4 / IPv6"]
+    DB[("SQLite history<br/>and retention settings")]
+    AI["Prediction and<br/>anomaly models"]
+    Forecast["Connectivity forecast"]
+
+    Browser --> UI
+    UI <--> API
+    API --> Probe
+    API <--> DB
+    API --> AI
+    API --> Forecast
+~~~
+
+The frontend is served as a static page (for example, through VS Code Live Server) or by the FastAPI root route. API requests use the configured API base URL. The backend serves its static CSS and JavaScript assets when the application is opened through the API root.
+
+## Project structure
+
+~~~text
 smart-connectivity-analyser/
 ├── backend/
-│   ├── main.py
-│   ├── ai_engine.py
-│   ├── evaluate_ai.py
-│   ├── final_predictor.py
-│   └── models/
+│   ├── main.py                  # FastAPI routes, diagnostics and history API
+│   ├── diagnostic_profiles.py   # Validated diagnostic profile definitions
+│   ├── dns_check.py             # Backend DNS diagnostic
+│   ├── protocol_diagnostics.py  # IPv4/IPv6 reachability checks
+│   ├── forecasting.py           # Multi-horizon forecast calculations
+│   ├── ai_engine.py             # Prediction/anomaly model components
+│   ├── final_predictor.py        # Connectivity prediction lifecycle
+│   ├── anomaly_calibration.py   # Model threshold calibration support
+│   ├── calibrate_anomaly.py     # Calibration command-line tool
+│   └── models/                  # Model and scaler artifacts
 ├── css/
+│   └── style.css
+├── docs/
+│   ├── diagnostic-json-export.md
+│   ├── diagnostic-progress.md
+│   └── model-benchmark.md
 ├── js/
-├── screenshots/
-│   ├── dashboard.png
-│   ├── network-history.png
-│   ├── connectivity-map.png
-│   └── ai-analysis.png
-├── tests/
-│   ├── metric_formatting.test.js
-│   └── test_frontend_metric_formatting.py
+│   ├── connectivity-score.js
+│   ├── metrics.js
+│   ├── network-status.js
+│   └── script.js
+├── tests/                       # Python, Node.js and browser tests
 ├── index.html
 ├── package.json
 ├── requirements.txt
 ├── requirements-dev.txt
 ├── README.md
 └── CONTRIBUTING.md
-```
+~~~
 
-This is an overview of the main project files; your repository may contain additional files and folders.
+The SQLite database (network_history.db) is created in the project root when the backend initializes. It is runtime data and should not be committed.
 
-The SQLite database and trained model files may be created or updated during local use. Keep private network history, credentials, local environment files, and unnecessary generated artifacts out of version control. Check the repository's ignore rules before committing local data.
+## Requirements
 
-## 🔮 Future Improvements
+- Python version compatible with the pinned packages in requirements.txt.
+- pip.
+- Node.js 18 or newer for JavaScript tests.
+- A modern browser.
+- Git.
+- A network connection for live network probes, CDN assets, map tiles, and browser speed tests.
 
-- Improve prediction evaluation using reproducible experiments and baseline comparisons.
-- Calibrate the anomaly threshold using suitable validation data.
-- Add labelled anomaly examples and report precision, recall, and F1-score when labels are available.
-- Improve frontend loading states and error handling.
-- Add automated tests for API endpoints and frontend interactions.
-- Improve setup documentation and contributor onboarding.
-- Explore additional network diagnostics and recommendations.
-- Document data sources, data-processing steps, and limitations for research reproducibility.
+PyTorch wheels vary by operating system, architecture, and Python version. If installation fails, use a Python environment supported by the pinned PyTorch release and consult the official PyTorch installation instructions.
 
-## 🤝 Contributing
+## Run locally
 
-Contributions from beginners and experienced developers are welcome!
+### 1. Clone the repository
 
-You can contribute to frontend development, backend functionality, machine-learning evaluation, testing, bug fixes, and documentation.
+~~~bash
+git clone https://github.com/saurabhwagh01/smart-connectivity-analyser.git
+cd smart-connectivity-analyser
+~~~
 
-1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
-2. Explore the [open GitHub Issues](https://github.com/saurabhwagh01/smart-connectivity-analyser/issues).
-3. Choose an issue that matches your skills and interests.
-4. Read the issue description and acceptance criteria carefully.
-5. Ask questions in the issue discussion if anything is unclear.
-6. Follow the issue assignment process when required.
-7. Submit a pull request describing your changes and tests.
+### 2. Create and activate a virtual environment
 
-Please keep changes focused and avoid committing private data, secrets, or unrelated generated files.
+**Windows PowerShell**
 
-## 📄 License
+~~~powershell
+python -m venv .venv
+.\\.venv\\Scripts\\Activate.ps1
+~~~
 
-Check whether a `LICENSE` file exists in the repository before reusing or redistributing this project. If the repository has no license, do not assume that it grants permission to reuse or redistribute the code. Choose and add a license only after deciding the terms under which you want others to use the project.
+If PowerShell prevents activation, call the environment's interpreter directly (shown in the next steps).
 
-## 👨‍💻 Author
+**macOS / Linux**
 
-**Saurabh Wagh**
+~~~bash
+python3 -m venv .venv
+source .venv/bin/activate
+~~~
 
-- GitHub: [@saurabhwagh01](https://github.com/saurabhwagh01)
+### 3. Install Python dependencies
 
----
+From the repository root:
 
-<p align="center">
-  Built to make internet connectivity easier to understand through data, visualisation, and AI.
-</p>
+~~~bash
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+~~~
 
-<p align="center">
-  🚀 <a href="https://smart-connectivity-analyser.onrender.com/">Try the Live Application</a>
-</p>
+If the environment is not activated on Windows:
+
+~~~powershell
+.\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt
+~~~
+
+### 4. Start the API
+
+~~~bash
+python -m uvicorn backend.main:app --reload
+~~~
+
+On Windows without activation:
+
+~~~powershell
+.\\.venv\\Scripts\\python.exe -m uvicorn backend.main:app --reload
+~~~
+
+The API is available at:
+
+- Application/API root: http://127.0.0.1:8000/
+- Health: http://127.0.0.1:8000/api/health
+- Interactive OpenAPI docs: http://127.0.0.1:8000/docs
+- OpenAPI schema: http://127.0.0.1:8000/openapi.json
+
+### 5. Open the frontend
+
+For local frontend development, serve index.html from the repository root with VS Code Live Server or another static HTTP server. Keep the API running in the other terminal.
+
+By default, the frontend uses:
+
+~~~text
+http://127.0.0.1:8000/api
+~~~
+
+If the API is hosted elsewhere, define window.API_BASE before js/script.js is loaded. Do not open the page using a file:// URL; use a local HTTP server. Geolocation permission requires a secure context (normally HTTPS or localhost).
+
+## API reference
+
+The interactive API documentation at /docs is the source of truth for request and response schemas. The following table summarises the main routes currently registered in backend/main.py.
+
+| Method | Endpoint | Behaviour |
+|---|---|---|
+| GET | /api/health | Basic service health response. |
+| GET | /api/health/live | Liveness check for the API process. |
+| GET | /api/health/ready | Readiness check for the required SQLite history database; may return 503 when it is unavailable. |
+| GET | /api/ping | Runs the backend ping diagnostic. |
+| GET | /api/network-interfaces | Lists supported network interfaces without exposing IP or hardware addresses. |
+| GET | /api/dns-check | Checks DNS resolution from the backend host, not the user's browser device. |
+| GET | /api/network-protocols | Checks outbound IPv4 and IPv6 reachability from the backend host. |
+| GET | /api/diagnostic-profiles | Returns the available diagnostic profile definitions. |
+| GET | /api/network-quality | Runs a network-quality diagnostic; accepts optional profile and interface query parameters. |
+| GET | /api/network-quality/stream | Streams diagnostic progress as Server-Sent Events; accepts optional profile. |
+| POST | /api/network-test | Validates and stores a measurement record. |
+| GET | /api/network-history | Returns saved history; supports range/date/score filters and optional pagination. |
+| GET | /api/network-history/retention | Reads the configured retention period. |
+| PUT | /api/network-history/retention | Sets retention to 1–3,650 days or null (keep indefinitely); starts bounded cleanup when needed. |
+| DELETE | /api/network-history/selected | Deletes the supplied record IDs. |
+| DELETE | /api/network-history | Deletes all local history records. |
+| GET | /api/ai/status | Reports AI model availability and status metadata. |
+| GET | /api/ai/prediction | Returns an estimated connectivity score when the prediction model is ready. |
+| GET | /api/ai/anomaly | Evaluates the latest eligible record with the anomaly detector. |
+| GET | /api/ai/analyze | Returns combined prediction/anomaly results and component-level errors. |
+| GET | /api/predict/forecast | Returns metric forecasts; accepts optional comma-separated horizons such as 1h,6h,24h. |
+
+### Diagnostic profiles and measurement behaviour
+
+The available profiles are served by GET /api/diagnostic-profiles:
+
+| Profile | Checks | Approximate duration |
+|---|---|---:|
+| quick | Ping and packet loss | 5 seconds |
+| detailed | Ping, jitter, packet loss, browser download and upload | 40 seconds |
+| stability | Ping, jitter and packet loss over a longer probe run | 45 seconds |
+
+Without a profile, /api/network-quality retains its default backend ping behaviour. The optional interface parameter selects a connected interface where the platform supports binding the ping command (Linux and macOS); otherwise use interface=auto. The browser measures download/upload throughput separately.
+
+The backend prefers ICMP ping when available. If the ping command is unavailable or cannot run, it uses TCP connection probes to 1.1.1.1:443. TCP connection failures are not the same measurement as ICMP packet loss; the response's method field identifies the probe type. If every probe fails, the API reports that the measurement could not be made rather than presenting a fabricated 100% loss result.
+
+Profile results include per-check status and a measurement timestamp. Failed checks carry null values. The SSE endpoint reports progress events while a diagnostic is running. See [docs/diagnostic-progress.md](docs/diagnostic-progress.md) for the event contract and fallback behaviour.
+
+### Network history and retention
+
+GET /api/network-history supports:
+
+- range for the built-in time windows or all;
+- start_date and end_date for UTC calendar-day filtering;
+- min_score and max_score;
+- limit (up to 500) and offset for paginated responses.
+
+Without pagination parameters, the endpoint keeps the existing list response. With limit or offset, it returns data and pagination metadata.
+
+Retention is stored in the SQLite settings table. A null retention period disables automatic expiry. A configured period must be between 1 and 3,650 days. Expired rows are excluded from history reads immediately and physically removed in bounded cleanup batches. Deletion is permanent for the local database; it does not remove exported files or external copies.
+
+POST /api/network-test requires at least one measurement. Supported measurements may be null when unavailable; numeric values must be finite and within their documented ranges. Latitude and longitude must be supplied together when present. Timestamps are normalised to UTC for storage and history filtering.
+
+## Configuration and operational notes
+
+- **API base URL:** set window.API_BASE before js/script.js when the API is not at http://127.0.0.1:8000/api.
+- **History retention:** configure it from the dashboard's history controls or with PUT /api/network-history/retention.
+- **Network interface:** choose Automatic (system default) or a currently connected interface when interface selection is supported by the host platform.
+- **Location:** the user must explicitly request location detection and grant browser permission. Location availability depends on browser support and secure-context rules.
+- **AI artifacts:** model files are stored under backend/models/. AI endpoints report unavailable status when required artifacts or eligible data are missing.
+- **Anomaly calibration:** python backend/calibrate_anomaly.py generates a calibration report without replacing active artifacts. Add --save to publish a new model/scaler/calibration artifact set. Label-based precision/recall/F1 metrics require a supplied labels file; see the script's help and [docs/model-benchmark.md](docs/model-benchmark.md).
+
+## Testing and verification
+
+Install development dependencies first:
+
+~~~bash
+python -m pip install -r requirements-dev.txt
+~~~
+
+### Python backend tests
+
+Run the Python suite from the repository root:
+
+~~~bash
+python -m pytest tests
+~~~
+
+Run a focused test file:
+
+~~~bash
+python -m pytest tests/test_network_history_retention.py
+~~~
+
+The Python suite includes backend API, validation, history, diagnostics, forecasting, and AI-related tests. Node.js must also be installed for tests that invoke JavaScript checks.
+
+### JavaScript unit tests
+
+Node.js 18 or newer is required. The tests use Node's built-in test runner:
+
+~~~bash
+npm test
+~~~
+
+Run one test directly:
+
+~~~bash
+node --test tests/network-interface-selection.test.js
+~~~
+
+### Browser tests
+
+The browser test script uses Playwright. Install it and Chromium locally (Playwright is not a runtime dependency in package.json):
+
+~~~bash
+npm install --no-save playwright
+npx playwright install chromium
+npm run test:browser
+~~~
+
+On Linux systems missing browser libraries:
+
+~~~bash
+npx playwright install --with-deps chromium
+~~~
+
+### Manual checks
+
+When changing the dashboard or diagnostics, also verify the affected flow in a browser, inspect the browser console and backend logs, and check that unavailable measurements remain visibly unavailable. Browser automation does not replace manual checks of real permission prompts, external network conditions, or live third-party tile services.
+
+## Known limitations
+
+- Download/upload measurements run in the browser, while ping, DNS, and protocol reachability checks run from the backend host. These do not necessarily describe the same network path or device.
+- Selecting a specific network interface is platform-dependent; automatic routing remains available.
+- Geolocation and saved map points depend on browser permissions, secure-context support, and browser storage availability.
+- Map rendering depends on Leaflet assets and the external OpenStreetMap tile service being reachable.
+- AI predictions and anomaly scores are experimental and data-dependent. They should not be treated as guaranteed forecasts or definitive incident classifications.
+- The connectivity forecast is a statistical trend estimate based on stored observations, not a network-provider guarantee.
+- There is no user-configurable connectivity alert-threshold setting or automatic transient-probe retry policy in the current implementation.
+
+## Contributing
+
+Contributions are welcome. Before opening a pull request:
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
+2. Check the [open issues](https://github.com/saurabhwagh01/smart-connectivity-analyser/issues) and avoid duplicating existing work.
+3. Follow the issue assignment process described in the contribution guide.
+4. Keep changes focused and update tests and documentation when behaviour changes.
+5. Run the relevant Python, JavaScript, and browser tests.
+6. Describe the change and include the test commands and results in the pull request.
+
+Never commit API keys, passwords, tokens, private data, local databases, or unrelated generated artifacts.
+
+## License
+
+Check the repository for a LICENSE file before reusing or redistributing this project. If no license file is present, do not assume that the repository grants permission to reuse or redistribute the code.
+
+## Project Lead
+
+**Saurabh Wagh** · [GitHub](https://github.com/saurabhwagh01)

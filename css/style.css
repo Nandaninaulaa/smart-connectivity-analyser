@@ -916,3 +916,24 @@ select.control-btn {
     border: 1px solid CanvasText;
   }
 }
+
+
+/* Connectivity map status is isolated from the location and dashboard status. */
+.map-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    min-height: 2rem;
+}
+
+.map-status {
+    margin: 0;
+    color: #475569;
+    font-size: 0.75rem;
+}
+
+.map-retry-button[hidden] {
+    display: none !important;
+}

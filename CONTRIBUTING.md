@@ -26,7 +26,7 @@ Beginners can start with documentation improvements, small bug fixes, or clearly
 
 ## 3. Setting Up the Project Locally
 
-Before contributing, follow the prerequisites and installation instructions in the [README.md — Getting Started](README.md#-getting-started) section.
+Before contributing, follow the prerequisites and installation instructions in the [README.md — Getting Started](README.md#run-locally) section.
 
 The README provides instructions for:
 
@@ -93,7 +93,7 @@ For changes involving machine-learning functionality:
 - Document important preprocessing steps and assumptions.
 - Do not fabricate missing measurements or evaluation results.
 
-For exact test commands and additional testing instructions, refer to the [README.md — Testing and Verification](README.md#-testing-and-verification) section.
+For exact test commands and additional testing instructions, refer to the [README.md — Testing and Verification](README.md#testing-and-verification) section.
 
 ## 7. Pull Request Process
 

@@ -1,5 +1,4 @@
-from fastapi import FastAPI, HTTPException, Query, Request
-
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 
 from fastapi.exceptions import RequestValidationError
@@ -42,6 +41,7 @@ from contextlib import closing, contextmanager
 import json
 import logging
 import math
+import ipaddress
 import sys
 
 import platform
@@ -52,9 +52,17 @@ import time
 import re
 
 import statistics
+import os
 from datetime import date, datetime, timedelta, timezone
 
 from backend.dns_check import check_dns
+
+try:
+    import psutil
+except ImportError:  # Automatic diagnostics must remain available without interface metadata.
+    psutil = None
+
+logger = logging.getLogger(__name__)
 
 # ============================================================
 # AI MODEL IMPORTS
@@ -123,18 +131,29 @@ app = FastAPI(
 
 
 
+# Restrict browser access to the local frontend by default. Additional
+# trusted origins can be supplied as a comma-separated environment variable.
+DEFAULT_CORS_ORIGINS = (
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+)
+CORS_ALLOWED_ORIGINS = tuple(
+    dict.fromkeys(
+        origin.strip()
+        for origin in (
+            *DEFAULT_CORS_ORIGINS,
+            *os.getenv("CORS_ALLOWED_ORIGINS", "").split(","),
+        )
+        if origin.strip()
+    )
+)
+
 app.add_middleware(
-
     CORSMiddleware,
-
-    allow_origins=["*"],
-
-    allow_credentials=True,
-
+    allow_origins=list(CORS_ALLOWED_ORIGINS),
+    allow_credentials=False,
     allow_methods=["*"],
-
     allow_headers=["*"],
-
 )
 
 
@@ -413,6 +432,12 @@ logger = logging.getLogger(__name__)
 HISTORY_READ_ERROR = "Could not load network history. Please try again later."
 HISTORY_SAVE_ERROR = "Could not save the network test. Please try again later."
 HISTORY_DELETE_ERROR = "Could not delete network history. Please try again later."
+HISTORY_RETENTION_READ_ERROR = "Could not load history retention settings. Please try again later."
+HISTORY_RETENTION_UPDATE_ERROR = "Could not update history retention settings. Please try again later."
+HISTORY_RETENTION_CLEANUP_ERROR = "Could not clean up expired network history."
+HISTORY_RETENTION_MAX_DAYS = 3650
+HISTORY_RETENTION_BATCH_SIZE = 250
+HISTORY_RETENTION_MAX_BATCHES = 4
 
 
 @contextmanager
@@ -439,78 +464,77 @@ def history_database(error_message):
 
 
 def initialize_database():
-
-
-
-    connection = get_connection()
-
-
-
-    cursor = connection.cursor()
-
-
-
-    cursor.execute(
-
-        """
-
-        CREATE TABLE IF NOT EXISTS network_tests (
-
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-
-
-            timestamp TEXT NOT NULL,
-
-
-
-            download_mbps REAL,
-
-
-
-            upload_mbps REAL,
-
-
-
-            ping_ms REAL,
-
-
-
-            jitter_ms REAL,
-
-
-
-            packet_loss REAL,
-
-
-
-            network_type TEXT,
-
-
-
-            connectivity_score REAL,
-
-
-
-            latitude REAL,
-
-
-
-            longitude REAL
-
+    """Create the local history table and always release the SQLite connection."""
+    connection = None
+    try:
+        # DB_PATH is anchored to the project directory, not the process CWD.
+        # Ensure a configured/nested local data directory exists before opening it.
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        connection = get_connection()
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS network_tests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                download_mbps REAL,
+                upload_mbps REAL,
+                ping_ms REAL,
+                jitter_ms REAL,
+                packet_loss REAL,
+                network_type TEXT,
+                connectivity_score REAL,
+                latitude REAL,
+                longitude REAL
+            )
+            """
+        )
+        # Keep this index independent of application-registered SQLite
+        # functions: tools and legacy clients may open the database directly.
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_network_tests_timestamp_id
+            ON network_tests(timestamp, id)
+            """
         )
 
-        """
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS network_history_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                retention_days INTEGER CHECK (
+                    retention_days IS NULL OR retention_days BETWEEN 1 AND 3650
+                )
+            )
+            """
+        )
 
-    )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO network_history_settings (id, retention_days)
+            VALUES (1, NULL)
+            """
+        )
 
+        connection.commit()
 
+    except (OSError, sqlite3.Error):
+        if connection is not None:
+            try:
+                connection.rollback()
+            except sqlite3.Error:
+                logger.exception(
+                    "Could not roll back network history initialization"
+                )
 
-    connection.commit()
+        logger.exception(
+            "Could not initialize local network history database at %s",
+            DB_PATH,
+        )
+        raise
 
-
-
-    connection.close()
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 
@@ -638,6 +662,33 @@ class NetworkTest(BaseModel):
 
 
 
+
+
+class DeleteSelectedHistoryRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+
+    @field_validator("ids", mode="before")
+    @classmethod
+    def validate_ids(cls, value):
+        if not isinstance(value, list) or not value:
+            raise ValueError("ids must be a non-empty list of positive integers")
+        if any(
+            isinstance(record_id, bool)
+            or not isinstance(record_id, int)
+            or record_id <= 0
+            for record_id in value
+        ):
+            raise ValueError("ids must contain only positive integers")
+        return value
+
+
+class HistoryRetentionRequest(BaseModel):
+    retention_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=HISTORY_RETENTION_MAX_DAYS,
+        description="Number of days to keep local history, or null to keep it indefinitely.",
+    )
 
 
 # ============================================================
@@ -837,15 +888,108 @@ def parse_ping_output(output):
     return ping_times, packet_loss
 
 
-def build_ping_command(target, packet_count, timeout_seconds, system):
-    """Return the ping command for the given operating system.
 
-    system is a platform.system() value: "Windows", "Linux" or
-    "Darwin" (macOS). The target goes last, because macOS stops
-    reading options at the first non-option argument.
-    """
+# ============================================================
+# NETWORK INTERFACE DISCOVERY AND VALIDATION
+# ============================================================
+
+def _has_usable_ipv4(addresses):
+    """The ping diagnostic targets IPv4, so only IPv4-capable adapters are selectable."""
+    for address in addresses:
+        if address.family != socket.AF_INET:
+            continue
+        try:
+            parsed = ipaddress.ip_address(address.address)
+        except (ValueError, TypeError):
+            continue
+        if not parsed.is_loopback and not parsed.is_unspecified and not parsed.is_link_local:
+            return True
+    return False
+
+
+def discover_network_interfaces():
+    """Return only interface names and link state on platforms that support binding."""
+    automatic = {
+        "id": "auto",
+        "name": "Automatic (System default)",
+        "status": "active",
+        "is_default": True,
+    }
+    system = platform.system()
+    if system not in {"Linux", "Darwin"} or psutil is None:
+        return {"supported": False, "interfaces": [automatic], "selected": "auto"}
+
+    try:
+        stats = psutil.net_if_stats()
+        addresses = psutil.net_if_addrs()
+        interfaces = [automatic]
+
+        for name, adapter_addresses in addresses.items():
+            if not name or name.lower() in {"lo", "lo0", "loopback"}:
+                continue
+            if not _has_usable_ipv4(adapter_addresses):
+                continue
+
+            adapter_stats = stats.get(name)
+            if adapter_stats is None:
+                continue
+
+            interfaces.append({
+                "id": name,
+                "name": name,
+                "status": "connected" if adapter_stats.isup else "disconnected",
+                "is_default": False,
+            })
+
+        return {"supported": True, "interfaces": interfaces, "selected": "auto"}
+    except Exception:
+        logger.exception("Network interface discovery failed")
+        return {"supported": False, "interfaces": [automatic], "selected": "auto"}
+
+
+def validate_network_interface(interface_name=None):
+    """Return 'auto' or a currently-up, IPv4-capable interface identifier."""
+    if interface_name is None or str(interface_name).strip().lower() in {"", "auto", "default"}:
+        return "auto"
+
+    requested = str(interface_name).strip()
+    discovery = discover_network_interfaces()
+    if not discovery.get("supported"):
+        raise HTTPException(
+            status_code=400,
+            detail="Selecting a network interface is not supported on this platform. Omit the interface parameter to use automatic routing.",
+        )
+
+    match = next(
+        (item for item in discovery.get("interfaces", []) if item.get("id") == requested),
+        None,
+    )
+    if match is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Network interface '{requested}' is no longer available. Refresh the interface list or use Automatic (System default).",
+        )
+    if match.get("status") != "connected":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Network interface '{requested}' is disconnected. Reconnect it or use Automatic (System default).",
+        )
+    return match["id"]
+
+
+@app.get("/api/network-interfaces")
+def get_network_interfaces():
+    """List selectable adapters without returning IP or hardware addresses."""
+    return discover_network_interfaces()
+
+
+def build_ping_command(target, packet_count, timeout_seconds, system, interface=None):
+    """Build an IPv4 ping command, optionally bound to a supported interface."""
+    selected = interface not in (None, "", "auto", "default")
+    if selected and system not in {"Linux", "Darwin"}:
+        raise ValueError(f"Interface binding is not supported by this platform's IPv4 ping command: {system}")
+
     if system == "Windows":
-        # -n: number of pings, -w: reply timeout in milliseconds.
         return [
             "ping",
             "-n", str(packet_count),
@@ -854,22 +998,25 @@ def build_ping_command(target, packet_count, timeout_seconds, system):
         ]
 
     if system == "Darwin":
-        # -c: number of pings, -W: reply timeout in milliseconds.
-        return [
+        command = [
             "ping",
             "-c", str(packet_count),
             "-W", str(timeout_seconds * 1000),
-            target,
         ]
+        if selected:
+            command.extend(["-b", interface])
+        command.append(target)
+        return command
 
-    # Linux and other Unix-like systems.
-    # -c: number of pings, -W: reply timeout in seconds.
-    return [
+    command = [
         "ping",
         "-c", str(packet_count),
         "-W", str(timeout_seconds),
-        target,
     ]
+    if selected:
+        command.extend(["-I", interface])
+    command.append(target)
+    return command
 
 
 TCP_PROBE_PORT = 443
@@ -915,6 +1062,7 @@ def measure_with_tcp_fallback(target, packet_count, timeout_seconds, ping_error)
     return summarize_ping(target, packet_count, probe_times, packet_loss, "tcp")
 
 
+
 def build_ping_result(target, packet_count, output, stderr=""):
     """Convert ping output into the legacy network-quality response shape."""
     ping_times, packet_loss = parse_ping_output(output)
@@ -925,9 +1073,7 @@ def build_ping_result(target, packet_count, output, stderr=""):
             status_code=503, detail=f"Ping measurement failed: {reason}"
         )
 
-    # The summary is authoritative for packet counts. Individual reply
-    # lines provide latency samples, but some ping implementations or
-    # captured outputs may omit one or more reply details.
+    # The summary is authoritative for packet counts.
     reported_received = parse_received_packet_count(output)
     received_count = (
         reported_received if reported_received is not None else len(ping_times)
@@ -941,13 +1087,23 @@ def build_ping_result(target, packet_count, output, stderr=""):
     return result
 
 
-def measure_ping(packet_count=DEFAULT_PACKET_COUNT):
-    """Run ping, falling back to TCP probes when ICMP is unavailable."""
+def measure_ping(packet_count=DEFAULT_PACKET_COUNT, interface=None):
+    """Run ping, optionally bound to a validated adapter.
+
+    TCP fallback is retained for automatic mode only.
+    """
     target = "1.1.1.1"
     timeout_seconds = 2
+    selected_interface = validate_network_interface(interface)
+
     command = build_ping_command(
-        target, packet_count, timeout_seconds, platform.system()
+        target,
+        packet_count,
+        timeout_seconds,
+        platform.system(),
+        interface=selected_interface,
     )
+
     subprocess_timeout = max(30, packet_count * 2 + 10)
 
     try:
@@ -957,29 +1113,72 @@ def measure_ping(packet_count=DEFAULT_PACKET_COUNT):
             text=True,
             timeout=subprocess_timeout,
         )
+
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+
+    except HTTPException:
+        raise
+
     except FileNotFoundError:
+        if selected_interface != "auto":
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "The ping command is not available; selected-interface "
+                    "diagnostics cannot run without it."
+                ),
+            )
+
         return measure_with_tcp_fallback(
-            target, packet_count, timeout_seconds,
+            target,
+            packet_count,
+            timeout_seconds,
             "The ping command is not available on this server.",
         )
+
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=504, detail="Ping measurement timed out.")
-    except Exception as error:
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+
         raise HTTPException(
-            status_code=500, detail=f"Ping measurement failed: {error}"
+            status_code=504,
+            detail="Ping measurement timed out.",
+        )
+
+    except Exception as error:
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Ping measurement failed: {error}",
         )
 
     try:
         return build_ping_result(
             target, packet_count, process.stdout, process.stderr
         )
+
     except HTTPException as error:
         if error.status_code != 503:
             raise
+
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Ping measurement failed on interface "
+                    f"'{selected_interface}': {error.detail}. "
+                    "TCP fallback is disabled because it cannot be bound "
+                    "to the selected interface."
+                ),
+            )
+
         return measure_with_tcp_fallback(
             target, packet_count, timeout_seconds, error.detail
         )
-
 
 async def _stop_ping_process(process):
     """Terminate and reap a child ping process when a stream is cancelled."""
@@ -1047,12 +1246,21 @@ async def measure_with_tcp_fallback_async(
     return summarize_ping(target, packet_count, probe_times, packet_loss, "tcp")
 
 
-async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT):
+async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT, interface=None):
     """Run ping asynchronously so an SSE disconnect can cancel its child."""
     target = "1.1.1.1"
     timeout_seconds = 2
-    command = build_ping_command(
-        target, packet_count, timeout_seconds, platform.system()
+    selected_interface = validate_network_interface(interface)
+    command = (
+        build_ping_command(target, packet_count, timeout_seconds, platform.system())
+        if selected_interface == "auto"
+        else build_ping_command(
+            target,
+            packet_count,
+            timeout_seconds,
+            platform.system(),
+            interface=selected_interface,
+        )
     )
     subprocess_timeout = max(30, packet_count * 2 + 10)
     process = None
@@ -1067,19 +1275,35 @@ async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT):
             process.communicate(),
             timeout=subprocess_timeout,
         )
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+    except HTTPException:
+        raise
     except FileNotFoundError:
+        if selected_interface != "auto":
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "The ping command is not available; selected-interface "
+                    "diagnostics cannot run without it."
+                ),
+            )
         return await measure_with_tcp_fallback_async(
             target, packet_count, timeout_seconds,
             "The ping command is not available on this server.",
         )
     except asyncio.TimeoutError:
         await _stop_ping_process(process)
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
         raise HTTPException(status_code=504, detail="Ping measurement timed out.")
     except asyncio.CancelledError:
         await _stop_ping_process(process)
         raise
     except Exception as error:
         await _stop_ping_process(process)
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
         raise HTTPException(
             status_code=500, detail="Ping measurement failed."
         ) from error
@@ -1094,6 +1318,17 @@ async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT):
     except HTTPException as error:
         if error.status_code != 503:
             raise
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Ping measurement failed on interface "
+                    f"'{selected_interface}': {error.detail}. "
+                    "TCP fallback is disabled because it cannot be bound "
+                    "to the selected interface."
+                ),
+            )
         return await measure_with_tcp_fallback_async(
             target, packet_count, timeout_seconds, error.detail
         )
@@ -1107,7 +1342,7 @@ def encode_sse_event(event, payload):
     )
 
 
-async def diagnostic_progress_events(request, profile_id=None):
+async def diagnostic_progress_events(request, profile_id=None, interface=None):
     """Yield truthful progress for the backend ping and cancel it on disconnect."""
     yield "retry: 0\n\n"
     profile = get_profile(profile_id) if profile_id else None
@@ -1119,7 +1354,13 @@ async def diagnostic_progress_events(request, profile_id=None):
         "completed": [],
     })
 
-    task = asyncio.create_task(measure_ping_async(packet_count))
+    # Preserve the single-argument call signature when no interface was supplied.
+    measure_coro = (
+        measure_ping_async(packet_count)
+        if interface is None
+        else measure_ping_async(packet_count, interface=interface)
+    )
+    task = asyncio.create_task(measure_coro)
     last_heartbeat = asyncio.get_running_loop().time()
     try:
         while not task.done():
@@ -1236,6 +1477,7 @@ def get_diagnostic_profiles():
 def network_quality_stream(
     request: Request,
     profile: str | None = Query(default=None),
+    interface: str | None = Query(default=None, max_length=128),
 ):
     if profile is not None:
         try:
@@ -1250,8 +1492,11 @@ def network_quality_stream(
                 },
             )
 
+    if interface is not None:
+        validate_network_interface(interface)
+
     return StreamingResponse(
-        diagnostic_progress_events(request, profile),
+        diagnostic_progress_events(request, profile, interface=interface),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -1261,10 +1506,15 @@ def network_quality_stream(
 
 
 @app.get("/api/network-quality")
-def network_quality(profile: str | None = Query(default=None)):
-    # No profile: exactly the original behaviour (backward compatible).
+def network_quality(
+    profile: str | None = Query(default=None),
+    interface: str | None = Query(default=None, max_length=128),
+):
+    # Preserve the original call signature when no interface was supplied.
     if profile is None:
-        return measure_ping(DEFAULT_PACKET_COUNT)
+        if interface is None:
+            return measure_ping(DEFAULT_PACKET_COUNT)
+        return measure_ping(DEFAULT_PACKET_COUNT, interface=interface)
 
     try:
         selected = get_profile(profile)
@@ -1278,7 +1528,12 @@ def network_quality(profile: str | None = Query(default=None)):
             },
         )
 
-    return build_profile_result(selected, measure_ping(selected.packet_count))
+    ping_result = (
+        measure_ping(selected.packet_count)
+        if interface is None
+        else measure_ping(selected.packet_count, interface=interface)
+    )
+    return build_profile_result(selected, ping_result)
 
 
 # ============================================================
@@ -1289,9 +1544,92 @@ def network_quality(profile: str | None = Query(default=None)):
 
 
 
+def delete_expired_history_batch(connection, retention_days):
+    """Delete at most one bounded batch of records outside the configured retention window."""
+    if retention_days is None:
+        return 0
+
+    cutoff = to_canonical_utc(
+        (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    )
+    cursor = connection.execute(
+        """
+        DELETE FROM network_tests
+        WHERE id IN (
+            SELECT id
+            FROM network_tests
+            WHERE canonical_utc(timestamp) IS NOT NULL
+              AND canonical_utc(timestamp) < ?
+            ORDER BY canonical_utc(timestamp) ASC, id ASC
+            LIMIT ?
+        )
+        """,
+        (cutoff, HISTORY_RETENTION_BATCH_SIZE),
+    )
+    return max(cursor.rowcount, 0)
+
+
+def cleanup_expired_history(background_tasks=None):
+    """Run bounded cleanup passes and queue another pass when expired rows remain."""
+    try:
+        with history_database(HISTORY_RETENTION_CLEANUP_ERROR) as connection:
+            row = connection.execute(
+                "SELECT retention_days FROM network_history_settings WHERE id = 1"
+            ).fetchone()
+            if row is None or row["retention_days"] is None:
+                return 0
+
+            retention_days = int(row["retention_days"])
+            total_deleted = 0
+            for _ in range(HISTORY_RETENTION_MAX_BATCHES):
+                deleted = delete_expired_history_batch(
+                    connection, retention_days
+                )
+                connection.commit()
+                total_deleted += deleted
+                if deleted < HISTORY_RETENTION_BATCH_SIZE:
+                    break
+
+            # If the final batch was full, check whether more expired rows
+            # remain before queueing another independently bounded pass.
+            if (
+                background_tasks is not None
+                and total_deleted == (
+                    HISTORY_RETENTION_MAX_BATCHES * HISTORY_RETENTION_BATCH_SIZE
+                )
+            ):
+                cutoff = to_canonical_utc(
+                    (
+                        datetime.now(timezone.utc)
+                        - timedelta(days=retention_days)
+                    ).isoformat()
+                )
+                remaining = connection.execute(
+                    """
+                    SELECT 1
+                    FROM network_tests
+                    WHERE canonical_utc(timestamp) IS NOT NULL
+                      AND canonical_utc(timestamp) < ?
+                    LIMIT 1
+                    """,
+                    (cutoff,),
+                ).fetchone()
+                if remaining is not None:
+                    background_tasks.add_task(
+                        cleanup_expired_history, background_tasks
+                    )
+
+            return total_deleted
+    except HTTPException:
+        # The request has already completed. The database context logged the
+        # underlying SQLite exception; do not turn background cleanup into a
+        # false success response or crash the ASGI worker.
+        logger.error("Scheduled network history retention cleanup failed.")
+        return 0
+
 @app.post("/api/network-test")
 
-def save_network_test(data: NetworkTest):
+def save_network_test(data: NetworkTest, background_tasks: BackgroundTasks):
 
 
 
@@ -1344,6 +1682,8 @@ def save_network_test(data: NetworkTest):
         )
         connection.commit()
         test_id = cursor.lastrowid
+
+    background_tasks.add_task(cleanup_expired_history, background_tasks)
 
 
 
@@ -1464,6 +1804,24 @@ def get_network_history(
         conditions = []
         parameters = []
 
+        # Retention applies to reads as well as physical cleanup. Background
+        # cleanup is deliberately bounded, so expired rows may remain in
+        # SQLite temporarily; never expose those rows in history or exports.
+        retention_row = connection.execute(
+            "SELECT retention_days FROM network_history_settings WHERE id = 1"
+        ).fetchone()
+        retention_days = (
+            retention_row["retention_days"] if retention_row is not None else None
+        )
+        if retention_days is not None:
+            retention_cutoff = to_canonical_utc(
+                (datetime.now(timezone.utc) - timedelta(days=int(retention_days))).isoformat()
+            )
+            conditions.append(
+                "(canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)"
+            )
+            parameters.append(retention_cutoff)
+
         # Stored timestamps are compared by their UTC instant, so records
         # in different formats and offsets filter correctly (issue #39).
         # Canonical UTC strings have a fixed width, so text comparison of
@@ -1559,6 +1917,82 @@ def get_network_history(
         cursor.execute(query + HISTORY_ORDER_BY, parameters)
         return [history_record(row) for row in cursor.fetchall()]
 
+
+
+@app.get("/api/network-history/retention")
+def get_network_history_retention():
+    with history_database(HISTORY_RETENTION_READ_ERROR) as connection:
+        row = connection.execute(
+            "SELECT retention_days FROM network_history_settings WHERE id = 1"
+        ).fetchone()
+        return {
+            "retention_days": row["retention_days"] if row is not None else None,
+            "max_retention_days": HISTORY_RETENTION_MAX_DAYS,
+        }
+
+
+@app.put("/api/network-history/retention")
+def update_network_history_retention(
+    payload: HistoryRetentionRequest,
+    background_tasks: BackgroundTasks,
+):
+    with history_database(HISTORY_RETENTION_UPDATE_ERROR) as connection:
+        connection.execute(
+            """
+            UPDATE network_history_settings
+            SET retention_days = ?
+            WHERE id = 1
+            """,
+            (payload.retention_days,),
+        )
+        deleted_count = delete_expired_history_batch(
+            connection, payload.retention_days
+        )
+        connection.commit()
+
+    cleanup_scheduled = deleted_count >= HISTORY_RETENTION_BATCH_SIZE
+    if cleanup_scheduled:
+        background_tasks.add_task(cleanup_expired_history, background_tasks)
+
+    return {
+        "status": "success",
+        "retention_days": payload.retention_days,
+        "deleted_count": deleted_count,
+        "cleanup_scheduled": cleanup_scheduled,
+        "message": (
+            "Retention disabled. Existing local history will be kept until it is deleted manually."
+            if payload.retention_days is None
+            else (
+                "Retention updated. Remaining expired records will be cleaned up in the background."
+                if cleanup_scheduled
+                else "Retention updated. Expired local history has been cleaned up."
+            )
+        ),
+    }
+
+
+@app.delete("/api/network-history/selected")
+def delete_selected_network_history(payload: DeleteSelectedHistoryRequest):
+    record_ids = sorted(set(payload.ids))
+    deleted_count = 0
+    with history_database(HISTORY_DELETE_ERROR) as connection:
+        # Keep each statement below SQLite's common host-parameter limit while
+        # using one transaction for the complete selected-record operation.
+        for start in range(0, len(record_ids), 500):
+            batch = record_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            cursor = connection.execute(
+                f"DELETE FROM network_tests WHERE id IN ({placeholders})",
+                batch,
+            )
+            deleted_count += max(cursor.rowcount, 0)
+        connection.commit()
+
+    return {
+        "status": "success",
+        "deleted_count": deleted_count,
+        "message": f"Deleted {deleted_count} selected local history record(s).",
+    }
 
 
 # ============================================================
@@ -1905,7 +2339,8 @@ def delete_network_history():
     with history_write_lock, history_database(
         HISTORY_DELETE_ERROR
     ) as connection:
-        connection.execute("DELETE FROM network_tests")
+        cursor = connection.execute("DELETE FROM network_tests")
+        deleted_count = max(cursor.rowcount, 0)
         connection.commit()
 
 
@@ -1916,7 +2351,8 @@ def delete_network_history():
 
         "status": "success",
 
-        "message": "Network history deleted"
+        "message": "Network history deleted",
+        "deleted_count": deleted_count
 
     }
 

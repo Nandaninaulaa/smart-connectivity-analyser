@@ -26,7 +26,11 @@ let networkChart = null;
 let forecastChart = null;
 let latestForecastData = null;
 let connectivityMap = null;
+let connectivityTileLayer = null;
+let mapTileLoadFailed = false;
 let userMarker = null;
+let locationAccuracyCircle = null;
+let locationRequestId = 0;
 let savedMarkers = [];
 let sessionTimer = null;
 let sessionStartTime = Date.now();
@@ -35,6 +39,7 @@ let lastCompletedDiagnostic = null;
 let downtimeSeconds = 0;
 let currentLocation = null;
 let sessionTests = [];
+let selectedHistoryIds = new Set();
 let savedLocations = [];
 let metricsRestoredFromHistory = false;
 let offlineClearedMetrics = false;
@@ -62,6 +67,9 @@ const _metrics =
             isValidMetric: globalThis.isValidMetric,
             safeNumber: globalThis.safeNumber,
             firstValid: globalThis.firstValid,
+            isValidMeasurement: globalThis.isValidMeasurement,
+            firstValidMeasurement: globalThis.firstValidMeasurement,
+            listUnavailableMetrics: globalThis.listUnavailableMetrics,
             isValidMetricNumber: globalThis.isValidMetricNumber,
             formatNumber: globalThis.formatNumber,
             formatMetric: globalThis.formatMetric,
@@ -73,6 +81,9 @@ var {
     isValidMetric,
     safeNumber,
     firstValid,
+    isValidMeasurement,
+    firstValidMeasurement,
+    listUnavailableMetrics,
     isValidMetricNumber,
     formatNumber,
     formatMetric,
@@ -186,6 +197,7 @@ async function initializeApplication() {
 
     setupButtons();
     await loadDiagnosticProfiles();
+    await loadNetworkInterfaces();
     setupNetworkListeners();
     detectNetworkType();
     applyConnectivityStatusIndicator();
@@ -196,6 +208,7 @@ async function initializeApplication() {
     loadSavedLocations();
 
     await loadNetworkHistory();
+    await loadHistoryRetentionPolicy();
 
     updateDashboard();
     updateApplicationReadiness();
@@ -226,6 +239,40 @@ function setupButtons() {
        exportDiagnosticToJSON
     );
 
+    $("historyRetention")?.addEventListener("change", (event) => {
+        void updateHistoryRetentionPolicy(event.target.value);
+    });
+
+    $("selectAllHistoryRecords")?.addEventListener("change", (event) => {
+        selectedHistoryIds.clear();
+        if (event.target.checked) {
+            sessionTests.forEach((item) => {
+                if (Number.isSafeInteger(item.id) && item.id > 0) {
+                    selectedHistoryIds.add(item.id);
+                }
+            });
+        }
+        renderHistoryRecords(sessionTests);
+    });
+
+    $("historyRecordsList")?.addEventListener("change", (event) => {
+        const checkbox = event.target.closest?.("input[data-history-id]");
+        if (!checkbox) return;
+        const id = Number(checkbox.dataset.historyId);
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        if (checkbox.checked) selectedHistoryIds.add(id);
+        else selectedHistoryIds.delete(id);
+        updateHistorySelectionControls();
+    });
+
+    $("deleteSelectedHistory")?.addEventListener("click", () => {
+        void deleteSelectedHistoryRecords();
+    });
+
+    $("deleteAllHistory")?.addEventListener("click", () => {
+        void deleteAllNetworkHistory();
+    });
+
     $("historyRange")?.addEventListener("change", (event) => {
         loadNetworkHistory(event.target.value);
     });
@@ -250,6 +297,8 @@ function setupButtons() {
         "click",
         detectLocation
     );
+
+    $("retryMap")?.addEventListener("click", retryMapLoading);
 
     $("saveLocation")?.addEventListener(
         "click",
@@ -511,40 +560,148 @@ function detectNetworkType() {
    MAP - OPENSTREETMAP
    ========================================================= */
 
+function setMapStatus(message, canRetry = false) {
+    setText("mapStatus", message);
+    const retryButton = $("retryMap");
+    if (retryButton) retryButton.hidden = !canRetry;
+}
+
+function clearCurrentLocation() {
+    currentLocation = null;
+
+    if (connectivityMap && userMarker) {
+        try {
+            connectivityMap.removeLayer(userMarker);
+        } catch (error) {
+            console.warn("Could not remove the previous location marker:", error);
+        }
+    }
+
+    if (connectivityMap && locationAccuracyCircle) {
+        try {
+            connectivityMap.removeLayer(locationAccuracyCircle);
+        } catch (error) {
+            console.warn("Could not remove the previous location accuracy circle:", error);
+        }
+    }
+
+    userMarker = null;
+    locationAccuracyCircle = null;
+
+    if (connectivityMap) {
+        try {
+            connectivityMap.setView([0, 0], 2);
+        } catch (error) {
+            console.warn("Could not reset the map after clearing the detected location:", error);
+        }
+    }
+}
+
+function resolveLocationZoom(accuracy) {
+    if (accuracy === null || accuracy === undefined || accuracy === "") return 13;
+    const value = Number(accuracy);
+    if (!Number.isFinite(value) || value <= 0) return 13;
+    if (value <= 50) return 18;
+    if (value <= 100) return 17;
+    if (value <= 250) return 16;
+    if (value <= 500) return 15;
+    if (value <= 1500) return 14;
+    if (value <= 5000) return 12;
+    return 10;
+}
+
+function formatLocationAccuracy(accuracy) {
+    if (accuracy === null || accuracy === undefined || accuracy === "") return "unknown";
+    const value = Number(accuracy);
+    if (!Number.isFinite(value) || value < 0) return "unknown";
+    if (value >= 1000) return `±${(value / 1000).toFixed(1)} km`;
+    return `±${Math.round(value)} m`;
+}
+
+function applyCurrentLocationToMap() {
+    if (!currentLocation || !connectivityMap || typeof L === "undefined") {
+        return false;
+    }
+
+    const { latitude, longitude, accuracy } = currentLocation;
+    const point = [latitude, longitude];
+    const zoom = resolveLocationZoom(accuracy);
+    const accuracyText = formatLocationAccuracy(accuracy);
+
+    try {
+        connectivityMap.setView(point, zoom);
+
+        if (userMarker) {
+            userMarker.setLatLng(point);
+        } else {
+            userMarker = L.marker(point).addTo(connectivityMap);
+        }
+
+        userMarker
+            .bindPopup(
+                `<b>Your detected location</b><br>${latitude.toFixed(6)}, ${longitude.toFixed(6)}<br>Accuracy: ${accuracyText}`
+            )
+            .openPopup();
+
+        if (Number.isFinite(Number(accuracy)) && Number(accuracy) > 0) {
+            if (locationAccuracyCircle) {
+                locationAccuracyCircle.setLatLng(point).setRadius(Number(accuracy));
+            } else {
+                locationAccuracyCircle = L.circle(point, {
+                    radius: Number(accuracy),
+                    color: "#2563eb",
+                    fillColor: "#3b82f6",
+                    fillOpacity: 0.15,
+                    weight: 1.5
+                }).addTo(connectivityMap);
+            }
+        } else if (locationAccuracyCircle) {
+            connectivityMap.removeLayer(locationAccuracyCircle);
+            locationAccuracyCircle = null;
+        }
+
+        const lowAccuracy = Number.isFinite(Number(accuracy)) && Number(accuracy) > 2000;
+        setText(
+            "locationResult",
+            lowAccuracy
+                ? `Location detected: ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyText}). Accuracy is low; move outdoors or retry for a better GPS fix.`
+                : `Location detected: ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyText}).`
+        );
+        return true;
+    } catch (error) {
+        console.warn("Could not apply the detected location to the map:", error);
+        setText("locationResult", "Location detected, but the map could not be updated. Retry the map.");
+        setMapStatus("The map could not display your detected location. Please retry.", true);
+        return false;
+    }
+}
+
 function initializeMap() {
     const mapElement = $("connectivityMap");
 
     if (!mapElement) {
         console.warn("Map container not found.");
-        return;
+        return false;
     }
 
     if (typeof L === "undefined") {
         console.error("Leaflet is not loaded.");
-
-        setText(
-            "locationResult",
-            "The map could not load. Check your internet connection and refresh the page."
-        );
-
-        return;
+        setMapStatus("The connectivity map is unavailable because the map library did not load. Your other dashboard features are still available.", true);
+        return false;
     }
 
     if (connectivityMap) {
-        setTimeout(() => {
-            connectivityMap.invalidateSize(true);
-        }, 150);
-
-        return;
+        setTimeout(() => connectivityMap?.invalidateSize(true), 150);
+        return applyCurrentLocationToMap();
     }
 
     try {
         connectivityMap = L.map(mapElement, {
             zoomControl: true,
             scrollWheelZoom: true
-        }).setView([19.0760, 72.8777], 12);
+        }).setView([0, 0], 2);
 
-        const tileLayer = L.tileLayer(
+        connectivityTileLayer = L.tileLayer(
             "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
             {
                 minZoom: 1,
@@ -554,33 +711,69 @@ function initializeMap() {
             }
         );
 
-        tileLayer.on("tileerror", (event) => {
-            console.warn("OpenStreetMap tile error:", event);
-
-            setText(
-                "locationResult",
-                "Map tiles could not load. Check your connection."
-            );
+        connectivityTileLayer.on("tileerror", () => {
+            mapTileLoadFailed = true;
+            console.warn("OpenStreetMap tile failed to load.");
+            setMapStatus("Some map tiles could not be loaded. Check your connection and retry.", true);
         });
 
-        tileLayer.addTo(connectivityMap);
+        connectivityTileLayer.on("load", () => {
+            if (!mapTileLoadFailed) {
+                setMapStatus(currentLocation
+                    ? "Map ready. Your detected coordinates and reported accuracy are shown."
+                    : "Map ready. Detect your location to center the map.", false);
+            }
+        });
+
+        connectivityTileLayer.addTo(connectivityMap);
 
         connectivityMap.whenReady(() => {
-            setTimeout(() => {
-                connectivityMap?.invalidateSize(true);
-            }, 250);
+            setTimeout(() => connectivityMap?.invalidateSize(true), 250);
         });
 
+        mapTileLoadFailed = false;
+        const locationApplied = applyCurrentLocationToMap();
+        if (!locationApplied) {
+            setMapStatus("Map ready. Detect your location to center the map.", false);
+        }
         console.log("OpenStreetMap initialized.");
-
+        return true;
     } catch (error) {
         console.error("Map initialization failed:", error);
-
-        setText(
-            "locationResult",
-            "The map could not be started. Refresh the page to try again."
-        );
+        try {
+            connectivityMap?.remove();
+        } catch (_) {
+            // Cleanup is best-effort; map errors must not affect the dashboard.
+        }
+        connectivityMap = null;
+        connectivityTileLayer = null;
+        userMarker = null;
+        setMapStatus("The connectivity map could not be started. You can retry without refreshing the dashboard.", true);
+        return false;
     }
+}
+
+function retryMapLoading() {
+    if (connectivityTileLayer && connectivityMap) {
+        mapTileLoadFailed = false;
+        setMapStatus("Retrying map tiles…", false);
+        connectivityTileLayer.redraw();
+        applyCurrentLocationToMap();
+        return;
+    }
+
+    if (connectivityMap) {
+        try {
+            connectivityMap.remove();
+        } catch (_) {
+            // Reinitialization should still be attempted.
+        }
+        connectivityMap = null;
+        connectivityTileLayer = null;
+        userMarker = null;
+    }
+
+    initializeMap();
 }
 
 function ensureMapReady() {
@@ -665,110 +858,120 @@ function checkBrowserCapabilities() {
     }
 }
 
+function getLocationErrorMessage(error) {
+    switch (Number(error?.code)) {
+        case 1:
+            return "Location permission was denied. Allow location access in your browser settings, then retry.";
+        case 2:
+            return "Your location is currently unavailable. Check your device location settings and try again.";
+        case 3:
+            return "The location request timed out. Check your signal and retry.";
+        default:
+            return "We couldn't determine your location. Please try again.";
+    }
+}
+
 function detectLocation(geolocation = typeof navigator !== "undefined" ? navigator.geolocation : null) {
+    const requestId = ++locationRequestId;
+    const detectButton = $("detectLocation");
+    const detectButtonText = $("detectLocationText");
+    const setDetectButtonLabel = (label, disabled = false) => {
+        if (detectButtonText) detectButtonText.textContent = label;
+        if (detectButton && typeof detectButton.setAttribute === "function") {
+            detectButton.setAttribute("aria-label", label);
+            detectButton.setAttribute("title", label);
+            detectButton.disabled = disabled;
+        }
+    };
+
     if (!geolocation || typeof geolocation.getCurrentPosition !== "function") {
-        showToast("Geolocation is not supported.");
-
-        setText(
-            "locationResult",
-            "Geolocation is not supported by this browser."
-        );
-        setText(
-            "geolocationCapability",
-            "Location detection is unavailable because this browser does not support geolocation."
-        );
-
+        const message = "Location detection is not supported by this browser. The map and other dashboard features remain available.";
+        clearCurrentLocation();
+        setText("locationResult", message);
+        setText("geolocationCapability", "Location detection is unavailable because this browser does not support geolocation.");
+        setDetectButtonLabel("Retry Location Detection");
+        showToast("Location detection is not supported.");
         return;
     }
 
-    setText(
-        "locationResult",
-        "Detecting your current location..."
-    );
+    setText("locationResult", "Requesting a high-accuracy location fix…");
+    setDetectButtonLabel("Detecting Location…", true);
 
-    geolocation.getCurrentPosition(
-        (position) => {
-            const latitude = position.coords.latitude;
-            const longitude = position.coords.longitude;
-            const accuracy = position.coords.accuracy;
+    const handleSuccess = (position) => {
+        if (requestId !== locationRequestId) return;
+        const latitude = position?.coords?.latitude;
+        const longitude = position?.coords?.longitude;
+        const accuracy = position?.coords?.accuracy;
 
-            currentLocation = {
-                latitude,
-                longitude,
-                accuracy,
-                timestamp: position.timestamp
-            };
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+            latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+            clearCurrentLocation();
+            setText("locationResult", "Your device returned invalid location data. The previous location was cleared. Please retry.");
+            setDetectButtonLabel("Retry Location Detection");
+            showToast("Invalid location data. Please try again.");
+            return;
+        }
 
-            ensureMapReady();
+        currentLocation = {
+            latitude,
+            longitude,
+            accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
+            timestamp: Number.isFinite(Number(position.timestamp)) ? Number(position.timestamp) : Date.now()
+        };
 
-            if (connectivityMap && typeof L !== "undefined") {
-                const point = [latitude, longitude];
+        ensureMapReady();
+        const locationApplied = applyCurrentLocationToMap();
 
-                connectivityMap.setView(point, 16);
+        if (!locationApplied) {
+            setText("locationResult", "Location detected, but the map is unavailable. Retry the map to show your detected coordinates.");
+            setMapStatus("Your location is saved for this session. Retry the map when the map service is available.", true);
+        }
 
-                if (userMarker) {
-                    userMarker.setLatLng(point);
-                } else {
-                    userMarker = L.marker(point).addTo(connectivityMap);
-                }
+        setDetectButtonLabel("Refresh Location");
+        showToast(locationApplied
+            ? "Location detected successfully."
+            : "Location detected. Map display is unavailable.");
+    };
 
-                userMarker
-                    .bindPopup("Your Current Location")
-                    .openPopup();
-            }
+    const handleError = (error) => {
+        if (requestId !== locationRequestId) return;
+        const message = getLocationErrorMessage(error);
+        clearCurrentLocation();
+        setText("locationResult", message);
+        setDetectButtonLabel("Retry Location Detection");
 
-            setText(
-                "locationResult",
-                `Location detected: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)} m)`
-            );
+        if (Number(error?.code) === 1) {
+            setText("geolocationCapability", "Location permission is blocked. Allow access in your browser site settings, then retry.");
+        }
 
-            showToast("Location detected successfully.");
-        },
+        showToast(message);
+    };
 
-        (error) => {
-            let message = "Unable to detect location.";
-
-            if (error.code === 1) {
-                message =
-                    "Location permission denied. Allow location access in your browser.";
-                setText(
-                    "geolocationCapability",
-                    "Location permission is blocked. Allow location access in browser site settings to use location detection."
-                );
-            } else if (error.code === 2) {
-                message = "Location information is unavailable.";
-            } else if (error.code === 3) {
-                message = "Location request timed out. Try again.";
-            }
-
-            setText("locationResult", message);
-            showToast(message);
-        },
-
-        {
+    try {
+        geolocation.getCurrentPosition(handleSuccess, handleError, {
             enableHighAccuracy: true,
             timeout: 20000,
             maximumAge: 0
-        }
-    );
+        });
+    } catch (error) {
+        handleError(error);
+    }
 }
 
 function saveLocation() {
     let latitude;
     let longitude;
 
-    if (currentLocation) {
-        latitude = currentLocation.latitude;
-        longitude = currentLocation.longitude;
-    } else if (connectivityMap) {
-        const center = connectivityMap.getCenter();
-
-        latitude = center.lat;
-        longitude = center.lng;
-    } else {
-        showToast("Detect your location first.");
+    if (!currentLocation ||
+        !Number.isFinite(currentLocation.latitude) ||
+        !Number.isFinite(currentLocation.longitude)) {
+        showToast("Detect your current location first before saving.");
+        setText("locationResult", "No detected location is available to save. Click Detect Location first.");
         return;
     }
+
+    latitude = currentLocation.latitude;
+    longitude = currentLocation.longitude;
 
     const point = {
         latitude,
@@ -1155,37 +1358,50 @@ function applyHistoryMetricFilter(selectedMetric = "all") {
 
 function normalizeHistoryItem(item = {}) {
     return {
+        id:
+            item.id !== undefined && item.id !== null && Number.isSafeInteger(Number(item.id))
+                ? Number(item.id)
+                : null,
+
+        network_type: item.network_type || item.networkType || "Unknown",
+
         timestamp:
             item.timestamp ||
             item.created_at ||
             item.time ||
             new Date().toISOString(),
 
-        download_mbps: firstValid(
+        // Unavailable measurements (null, blank, non-numeric, negative or
+        // out of range) stay null. They are never turned into 0, so they
+        // cannot distort averages or charts. A real 0 is kept.
+        download_mbps: firstValidMeasurement([
             item.download_mbps,
             item.download,
             item.downloadSpeed
-        ),
+        ]),
 
-        upload_mbps: firstValid(
+        upload_mbps: firstValidMeasurement([
             item.upload_mbps,
             item.upload,
             item.uploadSpeed
+        ]),
+
+        ping: firstValidMeasurement([item.ping_ms, item.ping]),
+
+        jitter: firstValidMeasurement([item.jitter_ms, item.jitter]),
+
+        packet_loss: firstValidMeasurement(
+            [
+                item.packet_loss,
+                item.packetLoss,
+                item.packet_loss_percent
+            ],
+            100
         ),
 
-        ping: firstValid(item.ping_ms, item.ping),
-
-        jitter: firstValid(item.jitter_ms, item.jitter),
-
-        packet_loss: firstValid(
-            item.packet_loss,
-            item.packetLoss,
-            item.packet_loss_percent
-        ),
-
-        connectivity_score: firstValid(
-            item.connectivity_score,
-            item.score
+        connectivity_score: firstValidMeasurement(
+            [item.connectivity_score, item.score],
+            100
         )
     };
 }
@@ -1321,6 +1537,248 @@ function setHistoryFilterMessage(message, isError = false) {
 }
 
 
+function setHistoryRetentionMessage(message, isError = false) {
+    const element = $("historyRetentionMessage");
+    if (!element) return;
+    element.textContent = message;
+    element.classList.toggle("is-error", isError);
+}
+
+function updateHistorySelectionControls() {
+    const selectableIds = sessionTests
+        .map((item) => item.id)
+        .filter((id) => Number.isSafeInteger(id) && id > 0);
+    const selectedCount = selectableIds.filter((id) => selectedHistoryIds.has(id)).length;
+    const count = $("selectedHistoryCount");
+    const deleteButton = $("deleteSelectedHistory");
+    const selectAll = $("selectAllHistoryRecords");
+
+    if (count) count.textContent = `${selectedCount} selected`;
+    if (deleteButton) deleteButton.disabled = selectedCount === 0;
+    if (selectAll) {
+        selectAll.checked = selectableIds.length > 0 && selectedCount === selectableIds.length;
+        selectAll.indeterminate = selectedCount > 0 && selectedCount < selectableIds.length;
+    }
+}
+
+function renderHistoryRecords(records = sessionTests) {
+    const container = $("historyRecordsList");
+    // Existing Node tests use deliberately small DOM stubs. The selectable
+    // list is optional outside the real page, so skip rendering when the
+    // host does not implement the DOM methods this widget needs.
+    if (
+        !container ||
+        typeof container.replaceChildren !== "function" ||
+        typeof document === "undefined" ||
+        typeof document.createElement !== "function"
+    ) {
+        updateHistorySelectionControls();
+        return;
+    }
+    container.replaceChildren();
+
+    const visibleRecords = (records || []).filter(
+        (item) => Number.isSafeInteger(item.id) && item.id > 0
+    );
+
+    if (!visibleRecords.length) {
+        const empty = document.createElement("p");
+        empty.className = "text-xs text-slate-500 py-2";
+        empty.textContent = "No records in the current history view.";
+        container.appendChild(empty);
+        updateHistorySelectionControls();
+        return;
+    }
+
+    visibleRecords.slice().reverse().forEach((item) => {
+        const row = document.createElement("label");
+        row.className = "flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white/55 px-3 py-2.5 text-xs cursor-pointer hover:bg-white/80";
+
+        const left = document.createElement("span");
+        left.className = "flex items-start gap-2.5 min-w-0";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.historyId = String(item.id);
+        checkbox.checked = selectedHistoryIds.has(item.id);
+        checkbox.className = "mt-0.5 rounded border-slate-300";
+        checkbox.setAttribute("aria-label", `Select history record ${item.id}`);
+
+        const details = document.createElement("span");
+        details.className = "min-w-0";
+        const time = document.createElement("strong");
+        time.className = "block text-slate-700";
+        time.textContent = new Date(item.timestamp).toLocaleString();
+        const network = document.createElement("span");
+        network.className = "block text-slate-500";
+        network.textContent = item.network_type || "Unknown network";
+        details.append(time, network);
+        left.append(checkbox, details);
+
+        const metrics = document.createElement("span");
+        metrics.className = "font-semibold text-slate-600 sm:text-right";
+        const download = item.download_mbps == null ? "—" : `${Number(item.download_mbps).toFixed(1)} Mbps`;
+        const ping = item.ping == null ? "—" : `${Number(item.ping).toFixed(0)} ms`;
+        const score = item.connectivity_score == null ? "—" : `${Number(item.connectivity_score).toFixed(0)} score`;
+        metrics.textContent = `Down ${download} · Ping ${ping} · ${score}`;
+
+        row.append(left, metrics);
+        container.appendChild(row);
+    });
+
+    updateHistorySelectionControls();
+}
+
+async function readHistoryApiError(response, fallback) {
+    try {
+        const body = await response.json();
+        return body.detail || body.message || fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+async function loadHistoryRetentionPolicy() {
+    const select = $("historyRetention");
+    if (!select) return;
+
+    try {
+        const response = await fetch(`${API_BASE}/network-history/retention`, {
+            method: "GET",
+            cache: "no-store"
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `Retention API returned ${response.status}`));
+        }
+        const policy = await response.json();
+        const selectedValue = policy.retention_days == null ? "" : String(policy.retention_days);
+        if (
+            selectedValue !== "" &&
+            !Array.from(select.options).some((option) => option.value === selectedValue)
+        ) {
+            const customOption = document.createElement("option");
+            customOption.value = selectedValue;
+            customOption.textContent = `${selectedValue} days (custom)`;
+            select.appendChild(customOption);
+        }
+        select.value = selectedValue;
+        setHistoryRetentionMessage(
+            policy.retention_days == null
+                ? "History is kept until you delete it."
+                : `Only the most recent ${policy.retention_days} days are retained in local SQLite.`
+        );
+    } catch (error) {
+        setHistoryRetentionMessage(error.message || "Could not load retention settings.", true);
+    }
+}
+
+async function updateHistoryRetentionPolicy(value) {
+    const retentionDays = value === "" ? null : Number(value);
+    if (retentionDays !== null && (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650)) {
+        setHistoryRetentionMessage("Choose a valid retention period.", true);
+        await loadHistoryRetentionPolicy();
+        return;
+    }
+
+    if (retentionDays !== null) {
+        const confirmed = window.confirm(
+            `Keep local network history for ${retentionDays} days? Older records may be permanently deleted from this device's SQLite database. Downloaded exports and external copies are not removed.`
+        );
+        if (!confirmed) {
+            await loadHistoryRetentionPolicy();
+            return;
+        }
+    }
+
+    const select = $("historyRetention");
+    if (select) select.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/network-history/retention`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ retention_days: retentionDays })
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `Retention update failed (${response.status})`));
+        }
+        const result = await response.json();
+        setHistoryRetentionMessage(
+            result.cleanup_scheduled
+                ? `Retention saved. Removed ${result.deleted_count} expired record(s); more cleanup is scheduled in bounded background batches.`
+                : `Retention saved. Removed ${result.deleted_count} expired local record(s).`
+        );
+        await loadNetworkHistory();
+    } catch (error) {
+        setHistoryRetentionMessage(error.message || "Could not update retention settings.", true);
+        await loadHistoryRetentionPolicy();
+    } finally {
+        if (select) select.disabled = false;
+    }
+}
+
+async function deleteSelectedHistoryRecords() {
+    const ids = Array.from(selectedHistoryIds).filter(
+        (id) => Number.isSafeInteger(id) && id > 0
+    );
+    if (!ids.length) return;
+
+    const confirmed = window.confirm(
+        `Permanently delete ${ids.length} selected record(s) from this device's local SQLite database? This does not delete downloaded CSV exports, backups, or copies sent elsewhere.`
+    );
+    if (!confirmed) return;
+
+    const button = $("deleteSelectedHistory");
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/network-history/selected`, {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids })
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `Selected deletion failed (${response.status})`));
+        }
+        const result = await response.json();
+        selectedHistoryIds.clear();
+        await loadNetworkHistory();
+        setHistoryFilterMessage(
+            `Deleted ${result.deleted_count} record(s) from local SQLite. Existing exports and external copies are unchanged.`
+        );
+    } catch (error) {
+        setHistoryFilterMessage(error.message || "Could not delete selected history.", true);
+        updateHistorySelectionControls();
+    }
+}
+
+async function deleteAllNetworkHistory() {
+    const confirmed = window.confirm(
+        "Permanently delete all saved network history from this device's local SQLite database? Downloaded CSV exports, backups, and copies sent elsewhere are not deleted."
+    );
+    if (!confirmed) return;
+
+    const button = $("deleteAllHistory");
+    if (button) button.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/network-history`, {
+            method: "DELETE"
+        });
+        if (!response.ok) {
+            throw new Error(await readHistoryApiError(response, `History deletion failed (${response.status})`));
+        }
+        const result = await response.json();
+        selectedHistoryIds.clear();
+        await loadNetworkHistory();
+        setHistoryFilterMessage(
+            `Deleted ${result.deleted_count} record(s) from local SQLite. Existing exports and external copies are unchanged.`
+        );
+    } catch (error) {
+        setHistoryFilterMessage(error.message || "Could not delete local history.", true);
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
+
 function resetNetworkHistoryFilters() {
     const filterIds = [
         "historyStartDate",
@@ -1428,6 +1886,8 @@ async function loadNetworkHistory(range = null) {
             .filter((item) =>
                 Number.isFinite(Date.parse(item.timestamp))
             );
+        selectedHistoryIds.clear();
+        renderHistoryRecords(sessionTests);
 
         if (sessionTests.length === 0) {
             updateHistoryChart([], "all");
@@ -1502,6 +1962,8 @@ async function loadNetworkHistory(range = null) {
         );
 
         sessionTests = [];
+        selectedHistoryIds.clear();
+        renderHistoryRecords([]);
 
         updateHistoryChart([], "all");
 
@@ -1988,6 +2450,18 @@ async function startNetworkTest() {
 
     // NEW: profile selection (null = original standard test)
     const profile = getSelectedProfile();
+    const requestedInterface = $("networkInterfaceSelect")?.value || "auto";
+    const interfaceSelection = resolveNetworkInterfaceSelection(
+        requestedInterface,
+        availableNetworkInterfaces
+    );
+    if (!interfaceSelection.ok) {
+        testInProgress = false;
+        setText("testMessage", interfaceSelection.message);
+        showToast(interfaceSelection.message);
+        return;
+    }
+    const selectedInterface = interfaceSelection.value;
     const runsBandwidth =
         !profile ||
         profile.checks.includes("download") ||
@@ -1996,6 +2470,7 @@ async function startNetworkTest() {
 
     setStartButtonBusy(button, true);
     setProfileSelectorDisabled(true);
+    setNetworkInterfaceSelectorDisabled(true);
     renderProfileResultLoading(profile);
 
     setText(
@@ -2058,11 +2533,14 @@ async function startNetworkTest() {
 
         const [dnsResult, backendResult, bandwidthResult, protocolResult] =
             await Promise.all([
-                dnsPromise,
-                runBackendNetworkQualityTest(profile?.id ?? null),
-                bandwidthPromise,
-                protocolPromise
-            ]);
+    dnsPromise,
+    runBackendNetworkQualityTest(
+        profile?.id ?? null,
+        selectedInterface
+    ),
+    bandwidthPromise,
+    protocolPromise
+]);
 
         if (activeDiagnosticCancelled) return;
 
@@ -2146,46 +2624,79 @@ async function startNetworkTest() {
             longitude: currentLocation?.longitude ?? null
         };
 
-        sessionTests.push(normalizeHistoryItem(entry));
+        // Do not add a measurement to visible history until SQLite confirms
+        // that the backend committed it.
+        let historySaved = outcome?.state === "error";
 
-        updateHistoryChart(sessionTests);
-        updateSessionStatistics();
-        // Do not save an empty record when every check failed.
         if (outcome?.state !== "error") {
-            await saveNetworkTest(entry);
+            const savedId = await saveNetworkTest(entry);
 
-            preserveLastCompletedDiagnostic(
-                outcome,
-                currentMetrics,
-                lastTestTime
-            );
+            if (savedId !== null) {
+                historySaved = true;
 
-            await loadConnectivityForecast();
-     }
+                const localHistoryItem = normalizeHistoryItem({
+                    ...entry,
+                    id: savedId
+                });
 
-        setText("testMessage", describeOutcome(profile, outcome));
+                sessionTests.push(localHistoryItem);
+
+                updateHistoryChart(sessionTests);
+                updateSessionStatistics();
+
+                // Reload from the API so expired or deleted records cannot
+                // linger in the history UI or appear in CSV exports.
+                await loadNetworkHistory();
+                await loadConnectivityForecast();
+            }
+        }
+
+        preserveLastCompletedDiagnostic(
+            outcome,
+            currentMetrics,
+            lastTestTime
+        );
+
+        const outcomeMessage = describeOutcome(profile, outcome);
+        setText(
+            "testMessage",
+            outcome?.state !== "error" && !historySaved
+                ? `${outcomeMessage} The diagnostic completed, but it could not be saved to local history. Check that the backend is running and try again.`
+                : outcomeMessage
+        );
 
         showToast(
             outcome?.state === "partial"
-                ? "Test finished with some failed checks."
+                ? historySaved
+                    ? "Test finished with some failed checks and was saved."
+                    : "Test finished, but its history could not be saved."
                 : outcome?.state === "error"
                     ? "Diagnostic failed."
-                    : "Network test completed."
+                    : historySaved
+                        ? "Network test completed and saved to history."
+                        : "Network test completed, but history could not be saved."
         );
         
 
-    } catch (error) {
+        } catch (error) {
         if (!activeDiagnosticCancelled) {
             console.error("Network test failed:", error);
 
-            setText(
-                "testMessage",
-                "Network test failed. Check that the backend server is running and you are connected to the internet, then try again."
+            const detail =
+                error instanceof Error ? error.message : String(error);
+
+            const message = selectedInterface !== "auto"
+                ? `Network interface diagnostic failed: ${detail}`
+                : "Network test failed. Check that the backend server is running and you are connected to the internet, then try again.";
+
+            setText("testMessage", message);
+
+            showToast(
+                selectedInterface !== "auto"
+                    ? detail
+                    : "Network test failed."
             );
-
-            showToast("Network test failed.");
         }
-
     } finally {
         if (activeDiagnosticCancelled) cancelRunningProgressStages();
         const cancelButton = $("cancelNetworkTest");
@@ -2201,6 +2712,7 @@ async function startNetworkTest() {
 
         setStartButtonBusy(button, false);
         setProfileSelectorDisabled(false);
+        setNetworkInterfaceSelectorDisabled(false);
 
         if (profile && outcome === null) {
             renderProfileResultStopped();
@@ -2477,21 +2989,49 @@ function describeOutcome(profile, outcome) {
    BACKEND NETWORK QUALITY
    ========================================================= */
 
-function buildNetworkQualityStreamUrl(apiBase, profileId = null) {
-    const base = apiBase.endsWith("/") ? apiBase.slice(0, -1) : apiBase;
+function buildNetworkQualityStreamUrl(
+    apiBase,
+    profileId = null,
+    interfaceId = "auto"
+) {
+    const base = apiBase.endsWith("/")
+        ? apiBase.slice(0, -1)
+        : apiBase;
+
     const params = new URLSearchParams();
+
     if (profileId) params.set("profile", profileId);
+    if (interfaceId && interfaceId !== "auto") {
+        params.set("interface", interfaceId);
+    }
+
     const query = params.toString();
     return `${base}/network-quality/stream${query ? `?${query}` : ""}`;
 }
 
-function buildNetworkQualityJsonUrl(apiBase, profileId = null) {
-    const base = apiBase.endsWith("/") ? apiBase.slice(0, -1) : apiBase;
-    const query = profileId ? `?profile=${encodeURIComponent(profileId)}` : "";
-    return `${base}/network-quality${query}`;
+function buildNetworkQualityJsonUrl(
+    apiBase,
+    profileId = null,
+    interfaceId = "auto"
+) {
+    const base = apiBase.endsWith("/")
+        ? apiBase.slice(0, -1)
+        : apiBase;
+
+    const params = new URLSearchParams();
+
+    if (profileId) params.set("profile", profileId);
+    if (interfaceId && interfaceId !== "auto") {
+        params.set("interface", interfaceId);
+    }
+
+    // Match encodeURIComponent-style URL encoding used by the legacy JSON
+    // endpoint: spaces must be %20 rather than URLSearchParams' "+".
+    const query = params.toString().replace(/\+/g, "%20");
+    return `${base}/network-quality${query ? `?${query}` : ""}`;
 }
 
-async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch) {
+async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch, interfaceId = "auto") {
     // Transient backend failures (timeouts, resets, 5xx) are retried
     // with bounded backoff (issue #78). Each attempt gets its own
     // AbortController so a timeout on one attempt cannot abort a
@@ -2501,7 +3041,7 @@ async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch) {
         const controller = new AbortController();
         activeDiagnosticAbortControllers.add(controller);
         try {
-            const response = await fetchImpl(buildNetworkQualityJsonUrl(API_BASE, profileId), {
+            const response = await fetchImpl(buildNetworkQualityJsonUrl(API_BASE, profileId, interfaceId), {
                 method: "GET",
                 cache: "no-store",
                 // The overall 20s budget aborts the in-flight request
@@ -2512,6 +3052,7 @@ async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch) {
             });
             if (!response.ok) {
                 const detail = await readApiError(response);
+              lastBackendError = detail;
                 const error = new Error(detail || `Network quality API returned ${response.status}`);
                 error.status = response.status;
                 throw error;
@@ -2526,10 +3067,15 @@ async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch) {
 
 function requestNetworkQualityWithProgress(
     profileId = null,
-    { EventSourceImpl = globalThis.EventSource, fetchImpl = fetch, onProgress = () => {} } = {}
+    {
+        EventSourceImpl = globalThis.EventSource,
+        fetchImpl = fetch,
+        onProgress = () => {},
+        interfaceId = "auto"
+    } = {}
 ) {
     if (typeof EventSourceImpl !== "function") {
-        return fetchNetworkQualityJson(profileId, fetchImpl);
+        return fetchNetworkQualityJson(profileId, fetchImpl, interfaceId);
     }
 
     return new Promise((resolve, reject) => {
@@ -2559,7 +3105,7 @@ function requestNetworkQualityWithProgress(
             fallbackStarted = true;
             close();
             try {
-                const result = await fetchNetworkQualityJson(profileId, fetchImpl);
+                const result = await fetchNetworkQualityJson(profileId, fetchImpl, interfaceId);
                 if (!settled) {
                     settled = true;
                     resolve(result);
@@ -2573,7 +3119,9 @@ function requestNetworkQualityWithProgress(
         };
 
         try {
-            source = new EventSourceImpl(buildNetworkQualityStreamUrl(API_BASE, profileId));
+            source = new EventSourceImpl(
+                buildNetworkQualityStreamUrl(API_BASE, profileId, interfaceId)
+            );
             activeDiagnosticEventSource = source;
             activeDiagnosticStreamAbort = abort;
 
@@ -2633,36 +3181,225 @@ function requestNetworkQualityWithProgress(
     });
 }
 
-async function runBackendNetworkQualityTest(profileId = null) {
+
+let availableNetworkInterfaces = [
+    {
+        id: "auto",
+        name: "Automatic (System default)",
+        status: "active",
+        is_default: true
+    }
+];
+
+function normalizeNetworkInterfaces(data) {
+    if (!data || data.supported !== true || !Array.isArray(data.interfaces)) {
+        return [];
+    }
+
+    const choices = data.interfaces.filter((item) =>
+        item &&
+        typeof item.id === "string" &&
+        typeof item.name === "string" &&
+        (
+            item.id === "auto" ||
+            ["connected", "disconnected"].includes(item.status)
+        )
+    );
+
+    const automatic = choices.find((item) => item.id === "auto") || {
+        id: "auto",
+        name: "Automatic (System default)",
+        status: "active",
+        is_default: true
+    };
+
+    return [
+        automatic,
+        ...choices.filter((item) => item.id !== "auto")
+    ];
+}
+
+function resolveNetworkInterfaceSelection(
+    selectedId,
+    interfaces = availableNetworkInterfaces
+) {
+    if (!selectedId || selectedId === "auto") {
+        return { ok: true, value: "auto" };
+    }
+
+    const selected = interfaces.find((item) => item.id === selectedId);
+
+    if (!selected) {
+        return {
+            ok: false,
+            value: "auto",
+            message: "That network interface is no longer available. Refresh the page or choose Automatic (System default)."
+        };
+    }
+
+    if (selected.status !== "connected") {
+        return {
+            ok: false,
+            value: "auto",
+            message: `Network interface "${selected.name}" is disconnected. Reconnect it or choose Automatic (System default).`
+        };
+    }
+
+    return { ok: true, value: selected.id };
+}
+
+async function loadNetworkInterfaces(fetchInterfaces = fetch) {
+    const section = $("network-interface-section");
+    const select = $("networkInterfaceSelect");
+
+    if (!section || !select) return [];
+
+    section.hidden = true;
+
+    availableNetworkInterfaces = [{
+        id: "auto",
+        name: "Automatic (System default)",
+        status: "active",
+        is_default: true
+    }];
+
+    try {
+        const response = await fetchInterfaces(
+            `${API_BASE}/network-interfaces`,
+            {
+                method: "GET",
+                cache: "no-store"
+            }
+        );
+
+        if (!response.ok) return [];
+
+        const data = await response.json();
+
+        availableNetworkInterfaces = normalizeNetworkInterfaces(data);
+
+        if (availableNetworkInterfaces.length <= 1) return [];
+
+        select.replaceChildren();
+
+        availableNetworkInterfaces.forEach((item) => {
+            const option = document.createElement("option");
+
+            option.value = item.id;
+            option.textContent = item.status === "disconnected"
+                ? `${item.name} (Disconnected)`
+                : item.name;
+
+            option.disabled =
+                item.id !== "auto" && item.status !== "connected";
+
+            select.append(option);
+        });
+
+        select.value = "auto";
+        section.hidden = false;
+
+        return availableNetworkInterfaces;
+    } catch (error) {
+        console.warn(
+            "Network interface discovery unavailable:",
+            error.message
+        );
+
+        availableNetworkInterfaces = [{
+            id: "auto",
+            name: "Automatic (System default)",
+            status: "active",
+            is_default: true
+        }];
+
+        return [];
+    }
+}
+
+function setNetworkInterfaceSelectorDisabled(disabled) {
+    const select = $("networkInterfaceSelect");
+
+    if (select) {
+        select.disabled = disabled;
+    }
+}
+
+function buildNetworkQualityUrl(
+    apiBase,
+    profileId = null,
+    interfaceId = "auto"
+) {
+    const params = new URLSearchParams();
+
+    if (profileId) {
+        params.set("profile", profileId);
+    }
+
+    if (interfaceId && interfaceId !== "auto") {
+        params.set("interface", interfaceId);
+    }
+
+    const query = params.toString();
+    const base = apiBase.replace(/\/$/, "");
+
+    return `${base}/network-quality${query ? `?${query}` : ""}`;
+}
+
+async function runBackendNetworkQualityTest(
+    profileId = null,
+    interfaceId = "auto"
+) {
     lastBackendError = null;
     updateDiagnosticProgress("Ping", "started");
 
     try {
-        const data = await requestNetworkQualityWithProgress(profileId, {
-            onProgress: (stage, status) => {
-                if (stage === "ping") {
-                    updateDiagnosticProgress("Ping", status);
-                }
+        const data = await requestNetworkQualityWithProgress(
+            profileId,
+            {
+                onProgress: (stage, status) => {
+                    if (stage === "ping") {
+                        updateDiagnosticProgress("Ping", status);
+                    }
+                },
+                interfaceId
             }
-        });
+        );
+
         if (activeDiagnosticCancelled) {
             updateDiagnosticProgress("Ping", "cancelled");
             return null;
         }
+
         updateDiagnosticProgress("Ping", "completed");
         console.log("Backend network quality:", data);
+
         return data;
     } catch (error) {
         if (!activeDiagnosticCancelled) {
-            lastBackendError = error.message || "Network quality diagnostic failed.";
+            lastBackendError =
+                lastBackendError ||
+                error.message ||
+                "Network quality diagnostic failed.";
+
             updateDiagnosticProgress("Ping", "failed");
-            console.warn("Backend network-quality endpoint unavailable:", lastBackendError);
+
+            console.warn(
+                "Backend network-quality endpoint unavailable:",
+                lastBackendError
+            );
+
+            if (interfaceId && interfaceId !== "auto") {
+                throw new Error(lastBackendError);
+            }
         } else {
             updateDiagnosticProgress("Ping", "cancelled");
         }
+
         return null;
     }
 }
+
 
 async function runBackendDnsCheck() {
     // A transient DNS-check failure (timeout, reset, 5xx) is retried
@@ -2798,23 +3535,28 @@ function formatProtocolSummary(result) {
 function applyBackendMetrics(data) {
     if (!data || typeof data !== "object") return;
 
-    currentMetrics.ping = firstValid(
+    // Only valid measurements are applied; an unavailable value never
+    // overwrites a measurement with 0.
+    currentMetrics.ping = firstValidMeasurement([
         data.ping_ms,
         data.ping,
         currentMetrics.ping
-    );
+    ]);
 
-    currentMetrics.jitter = firstValid(
+    currentMetrics.jitter = firstValidMeasurement([
         data.jitter_ms,
         data.jitter,
         currentMetrics.jitter
-    );
+    ]);
 
-    currentMetrics.packetLoss = firstValid(
-        data.packet_loss,
-        data.packet_loss_percent,
-        data.packetLoss,
-        currentMetrics.packetLoss
+    currentMetrics.packetLoss = firstValidMeasurement(
+        [
+            data.packet_loss,
+            data.packet_loss_percent,
+            data.packetLoss,
+            currentMetrics.packetLoss
+        ],
+        100
     );
 
     // Remember how packet loss was measured so the dashboard can tell
@@ -2823,19 +3565,19 @@ function applyBackendMetrics(data) {
         data.method
     );
 
-    currentMetrics.download = firstValid(
+    currentMetrics.download = firstValidMeasurement([
         data.download_mbps,
         data.download,
         data.downloadSpeed,
         currentMetrics.download
-    );
+    ]);
 
-    currentMetrics.upload = firstValid(
+    currentMetrics.upload = firstValidMeasurement([
         data.upload_mbps,
         data.upload,
         data.uploadSpeed,
         currentMetrics.upload
-    );
+    ]);
 
     currentMetrics.networkType =
         data.network_type ||
@@ -3069,14 +3811,14 @@ function applyBandwidthMetrics(result) {
 
     if (
         currentMetrics.download === null &&
-        isValidMetric(result.download)
+        isValidMeasurement(result.download)
     ) {
         currentMetrics.download = Number(result.download);
     }
 
     if (
         currentMetrics.upload === null &&
-        isValidMetric(result.upload)
+        isValidMeasurement(result.upload)
     ) {
         currentMetrics.upload = Number(result.upload);
     }
@@ -3183,6 +3925,11 @@ function updateDashboard() {
             display.packetLossMethod.method || "";
     }
     setText("metricsSubtitle", display.metricsSubtitle);
+    setText("metricsUnavailableNote", display.unavailableNote);
+    const unavailableNoteElement = $("metricsUnavailableNote");
+    if (unavailableNoteElement) {
+        unavailableNoteElement.hidden = !display.unavailableNote;
+    }
 
     const networkLabel = offline
         ? "Offline"
@@ -3989,33 +4736,40 @@ async function saveNetworkTest(testData) {
             `${API_BASE}/network-test`,
             {
                 method: "POST",
-
                 headers: {
                     "Content-Type": "application/json"
                 },
-
                 body: JSON.stringify(testData)
             }
         );
 
-        if (response.ok) {
-            console.log("Network test saved to backend.");
-            return;
+        const result = await response.json().catch(() => null);
+
+        if (!response.ok) {
+            throw new Error(
+                result?.detail ||
+                result?.message ||
+                `Network history API returned ${response.status}`
+            );
         }
 
-        console.warn(
-            "POST /network-test returned:",
-            response.status
-        );
+        if (
+            !result ||
+            result.status !== "success" ||
+            !Number.isSafeInteger(result.id) ||
+            result.id <= 0
+        ) {
+            throw new Error(
+                "The backend did not confirm that the history record was saved."
+            );
+        }
 
+        console.log("Network test saved:", result.id);
+        return result.id;
     } catch (error) {
-        console.warn(
-            "Could not save network test:",
-            error.message
-        );
+        console.warn("Could not save network test:", error.message);
+        return null;
     }
-
-
 }
 function exportDiagnosticToJSON() {
     if (!lastCompletedDiagnostic) {
@@ -4309,7 +5063,7 @@ const smartConnectivity = {
     getCurrentNetworkData() {
         return {
             ...currentMetrics,
-            location: currentLocation,
+            location: currentLocation ? { ...currentLocation } : null,
             history: sessionTests
         };
     },
@@ -4317,6 +5071,13 @@ const smartConnectivity = {
     checkBackendHealth,
     loadNetworkHistory,
     detectLocation,
+    getLocationErrorMessage,
+    initializeMap,
+    retryMapLoading,
+    applyCurrentLocationToMap,
+    clearCurrentLocation,
+    resolveLocationZoom,
+    formatLocationAccuracy,
     checkBrowserCapabilities,
     checkStorageCapability,
     saveLocation,
@@ -4378,6 +5139,9 @@ if (typeof window !== "undefined") {
     window.normalizeHistoryItem =
         normalizeHistoryItem;
 
+    window.renderHistoryRecords =
+        renderHistoryRecords;
+
     window.METRIC_UNITS = METRIC_UNITS;
 
     window.resolveNetworkType =
@@ -4406,6 +5170,7 @@ if (typeof module !== "undefined" && module.exports) {
         buildNetworkQualityStreamUrl,
         buildNetworkQualityJsonUrl,
         fetchNetworkQualityJson,
+        saveNetworkTest,
         requestNetworkQualityWithProgress,
         PROBE_RETRY_CONFIG,
         isRetryableProbeError,
@@ -4432,11 +5197,18 @@ if (typeof module !== "undefined" && module.exports) {
         formatAnomalyMetric,
         loadNetworkHistory,
         normalizeHistoryItem,
+        renderHistoryRecords,
+        updateHistorySelectionControls,
         buildDiagnosticJSON,
         exportDiagnosticToJSON,
         applyHistoryMetricFilter,
         smartConnectivity,
         detectLocation,
+        getLocationErrorMessage,
+        resolveLocationZoom,
+        formatLocationAccuracy,
+        initializeMap,
+        retryMapLoading,
         checkBrowserCapabilities,
         checkStorageCapability,
         resolveNetworkType,
@@ -4454,8 +5226,13 @@ if (typeof module !== "undefined" && module.exports) {
         applyBandwidthMetrics,
         hasNewMeasurements,
         runBackendNetworkQualityTest,
+        normalizeNetworkInterfaces,
+        resolveNetworkInterfaceSelection,
+        loadNetworkInterfaces,
+        buildNetworkQualityUrl,
         applyBackendMetrics,
-        getCurrentMetrics: () => currentMetrics
+        getCurrentMetrics: () => currentMetrics,
+        getCurrentLocation: () => currentLocation
     };
 }
 /* =========================================================
