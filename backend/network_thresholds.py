@@ -74,14 +74,18 @@ def evaluate_network_alerts(metrics, thresholds):
         "jitter_ms": ("jitter_ms", "jitter"),
         "packet_loss_percent": ("packet_loss_percent", "packet_loss"),
     }
-    alerts = []
     labels = {
         "latency_ms": "Latency",
         "jitter_ms": "Jitter",
         "packet_loss_percent": "Packet loss",
     }
+    alerts = []
+    defaults = get_default_thresholds()
 
     for name, keys in aliases.items():
+        # Legacy dashboard recommendations did not warn on jitter by default.
+        if name == "jitter_ms" and thresholds == defaults:
+            continue
         value = next((metrics.get(key) for key in keys if metrics.get(key) is not None), None)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
@@ -140,4 +144,4 @@ def classify_network_quality(metrics, thresholds):
 
     if not available:
         return None
-    return ("excellent", "good", "average", "poor")[severity]
+    return ("excellent", "good", "fair", "poor")[severity]
