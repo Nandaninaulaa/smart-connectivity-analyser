@@ -29,6 +29,8 @@ let connectivityMap = null;
 let connectivityTileLayer = null;
 let mapTileLoadFailed = false;
 let userMarker = null;
+let locationAccuracyCircle = null;
+let locationRequestId = 0;
 let savedMarkers = [];
 let sessionTimer = null;
 let sessionStartTime = Date.now();
@@ -575,7 +577,45 @@ function clearCurrentLocation() {
         }
     }
 
+    if (connectivityMap && locationAccuracyCircle) {
+        try {
+            connectivityMap.removeLayer(locationAccuracyCircle);
+        } catch (error) {
+            console.warn("Could not remove the previous location accuracy circle:", error);
+        }
+    }
+
     userMarker = null;
+    locationAccuracyCircle = null;
+
+    if (connectivityMap) {
+        try {
+            connectivityMap.setView([0, 0], 2);
+        } catch (error) {
+            console.warn("Could not reset the map after clearing the detected location:", error);
+        }
+    }
+}
+
+function resolveLocationZoom(accuracy) {
+    if (accuracy === null || accuracy === undefined || accuracy === "") return 13;
+    const value = Number(accuracy);
+    if (!Number.isFinite(value) || value <= 0) return 13;
+    if (value <= 50) return 18;
+    if (value <= 100) return 17;
+    if (value <= 250) return 16;
+    if (value <= 500) return 15;
+    if (value <= 1500) return 14;
+    if (value <= 5000) return 12;
+    return 10;
+}
+
+function formatLocationAccuracy(accuracy) {
+    if (accuracy === null || accuracy === undefined || accuracy === "") return "unknown";
+    const value = Number(accuracy);
+    if (!Number.isFinite(value) || value < 0) return "unknown";
+    if (value >= 1000) return `±${(value / 1000).toFixed(1)} km`;
+    return `±${Math.round(value)} m`;
 }
 
 function applyCurrentLocationToMap() {
@@ -583,11 +623,13 @@ function applyCurrentLocationToMap() {
         return false;
     }
 
-    const { latitude, longitude } = currentLocation;
+    const { latitude, longitude, accuracy } = currentLocation;
     const point = [latitude, longitude];
+    const zoom = resolveLocationZoom(accuracy);
+    const accuracyText = formatLocationAccuracy(accuracy);
 
     try {
-        connectivityMap.setView(point, 14);
+        connectivityMap.setView(point, zoom);
 
         if (userMarker) {
             userMarker.setLatLng(point);
@@ -595,8 +637,36 @@ function applyCurrentLocationToMap() {
             userMarker = L.marker(point).addTo(connectivityMap);
         }
 
-        userMarker.bindPopup("Your approximate current area").openPopup();
-        setText("locationResult", "Location detected. The map is centered on your approximate area.");
+        userMarker
+            .bindPopup(
+                `<b>Your detected location</b><br>${latitude.toFixed(6)}, ${longitude.toFixed(6)}<br>Accuracy: ${accuracyText}`
+            )
+            .openPopup();
+
+        if (Number.isFinite(Number(accuracy)) && Number(accuracy) > 0) {
+            if (locationAccuracyCircle) {
+                locationAccuracyCircle.setLatLng(point).setRadius(Number(accuracy));
+            } else {
+                locationAccuracyCircle = L.circle(point, {
+                    radius: Number(accuracy),
+                    color: "#2563eb",
+                    fillColor: "#3b82f6",
+                    fillOpacity: 0.15,
+                    weight: 1.5
+                }).addTo(connectivityMap);
+            }
+        } else if (locationAccuracyCircle) {
+            connectivityMap.removeLayer(locationAccuracyCircle);
+            locationAccuracyCircle = null;
+        }
+
+        const lowAccuracy = Number.isFinite(Number(accuracy)) && Number(accuracy) > 2000;
+        setText(
+            "locationResult",
+            lowAccuracy
+                ? `Location detected: ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyText}). Accuracy is low; move outdoors or retry for a better GPS fix.`
+                : `Location detected: ${latitude.toFixed(6)}, ${longitude.toFixed(6)} (${accuracyText}).`
+        );
         return true;
     } catch (error) {
         console.warn("Could not apply the detected location to the map:", error);
@@ -629,7 +699,7 @@ function initializeMap() {
         connectivityMap = L.map(mapElement, {
             zoomControl: true,
             scrollWheelZoom: true
-        }).setView([19.0760, 72.8777], 12);
+        }).setView([0, 0], 2);
 
         connectivityTileLayer = L.tileLayer(
             "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
@@ -650,7 +720,7 @@ function initializeMap() {
         connectivityTileLayer.on("load", () => {
             if (!mapTileLoadFailed) {
                 setMapStatus(currentLocation
-                    ? "Map ready. Your detected area is shown approximately."
+                    ? "Map ready. Your detected coordinates and reported accuracy are shown."
                     : "Map ready. Detect your location to center the map.", false);
             }
         });
@@ -802,11 +872,15 @@ function getLocationErrorMessage(error) {
 }
 
 function detectLocation(geolocation = typeof navigator !== "undefined" ? navigator.geolocation : null) {
+    const requestId = ++locationRequestId;
     const detectButton = $("detectLocation");
-    const setDetectButtonLabel = (label) => {
+    const detectButtonText = $("detectLocationText");
+    const setDetectButtonLabel = (label, disabled = false) => {
+        if (detectButtonText) detectButtonText.textContent = label;
         if (detectButton && typeof detectButton.setAttribute === "function") {
             detectButton.setAttribute("aria-label", label);
             detectButton.setAttribute("title", label);
+            detectButton.disabled = disabled;
         }
     };
 
@@ -820,13 +894,14 @@ function detectLocation(geolocation = typeof navigator !== "undefined" ? navigat
         return;
     }
 
-    setText("locationResult", "Requesting your location…");
-    setDetectButtonLabel("Detecting Location…");
+    setText("locationResult", "Requesting a high-accuracy location fix…");
+    setDetectButtonLabel("Detecting Location…", true);
 
     const handleSuccess = (position) => {
-        const latitude = Number(position?.coords?.latitude);
-        const longitude = Number(position?.coords?.longitude);
-        const accuracy = Number(position?.coords?.accuracy);
+        if (requestId !== locationRequestId) return;
+        const latitude = position?.coords?.latitude;
+        const longitude = position?.coords?.longitude;
+        const accuracy = position?.coords?.accuracy;
 
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
             latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
@@ -840,25 +915,26 @@ function detectLocation(geolocation = typeof navigator !== "undefined" ? navigat
         currentLocation = {
             latitude,
             longitude,
-            accuracy: Number.isFinite(accuracy) ? accuracy : null,
-            timestamp: position.timestamp
+            accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
+            timestamp: Number.isFinite(Number(position.timestamp)) ? Number(position.timestamp) : Date.now()
         };
 
         ensureMapReady();
         const locationApplied = applyCurrentLocationToMap();
 
         if (!locationApplied) {
-            setText("locationResult", "Location detected, but the map is unavailable. Retry the map to show your approximate area.");
+            setText("locationResult", "Location detected, but the map is unavailable. Retry the map to show your detected coordinates.");
             setMapStatus("Your location is saved for this session. Retry the map when the map service is available.", true);
         }
 
-        setDetectButtonLabel("Detect Location");
+        setDetectButtonLabel("Refresh Location");
         showToast(locationApplied
             ? "Location detected successfully."
             : "Location detected. Map display is unavailable.");
     };
 
     const handleError = (error) => {
+        if (requestId !== locationRequestId) return;
         const message = getLocationErrorMessage(error);
         clearCurrentLocation();
         setText("locationResult", message);
@@ -886,18 +962,16 @@ function saveLocation() {
     let latitude;
     let longitude;
 
-    if (currentLocation) {
-        latitude = currentLocation.latitude;
-        longitude = currentLocation.longitude;
-    } else if (connectivityMap) {
-        const center = connectivityMap.getCenter();
-
-        latitude = center.lat;
-        longitude = center.lng;
-    } else {
-        showToast("Detect your location first.");
+    if (!currentLocation ||
+        !Number.isFinite(currentLocation.latitude) ||
+        !Number.isFinite(currentLocation.longitude)) {
+        showToast("Detect your current location first before saving.");
+        setText("locationResult", "No detected location is available to save. Click Detect Location first.");
         return;
     }
+
+    latitude = currentLocation.latitude;
+    longitude = currentLocation.longitude;
 
     const point = {
         latitude,
@@ -2878,10 +2952,15 @@ async function fetchNetworkQualityJson(
 
 function requestNetworkQualityWithProgress(
     profileId = null,
-    { EventSourceImpl = globalThis.EventSource, fetchImpl = fetch, onProgress = () => {} } = {}
+    {
+        EventSourceImpl = globalThis.EventSource,
+        fetchImpl = fetch,
+        onProgress = () => {},
+        interfaceId = "auto"
+    } = {}
 ) {
     if (typeof EventSourceImpl !== "function") {
-        return fetchNetworkQualityJson(profileId, fetchImpl);
+        return fetchNetworkQualityJson(profileId, fetchImpl, interfaceId);
     }
 
     return new Promise((resolve, reject) => {
@@ -2911,7 +2990,7 @@ function requestNetworkQualityWithProgress(
             fallbackStarted = true;
             close();
             try {
-                const result = await fetchNetworkQualityJson(profileId, fetchImpl);
+                const result = await fetchNetworkQualityJson(profileId, fetchImpl, interfaceId);
                 if (!settled) {
                     settled = true;
                     resolve(result);
@@ -2925,7 +3004,9 @@ function requestNetworkQualityWithProgress(
         };
 
         try {
-            source = new EventSourceImpl(buildNetworkQualityStreamUrl(API_BASE, profileId));
+            source = new EventSourceImpl(
+                buildNetworkQualityStreamUrl(API_BASE, profileId, interfaceId)
+            );
             activeDiagnosticEventSource = source;
             activeDiagnosticStreamAbort = abort;
 
@@ -4839,7 +4920,7 @@ const smartConnectivity = {
     getCurrentNetworkData() {
         return {
             ...currentMetrics,
-            location: currentLocation,
+            location: currentLocation ? { ...currentLocation } : null,
             history: sessionTests
         };
     },
@@ -4852,6 +4933,8 @@ const smartConnectivity = {
     retryMapLoading,
     applyCurrentLocationToMap,
     clearCurrentLocation,
+    resolveLocationZoom,
+    formatLocationAccuracy,
     checkBrowserCapabilities,
     checkStorageCapability,
     saveLocation,
@@ -4973,6 +5056,8 @@ if (typeof module !== "undefined" && module.exports) {
         smartConnectivity,
         detectLocation,
         getLocationErrorMessage,
+        resolveLocationZoom,
+        formatLocationAccuracy,
         initializeMap,
         retryMapLoading,
         checkBrowserCapabilities,
@@ -4997,7 +5082,8 @@ if (typeof module !== "undefined" && module.exports) {
         loadNetworkInterfaces,
         buildNetworkQualityUrl,
         applyBackendMetrics,
-        getCurrentMetrics: () => currentMetrics
+        getCurrentMetrics: () => currentMetrics,
+        getCurrentLocation: () => currentLocation
     };
 }
 /* =========================================================

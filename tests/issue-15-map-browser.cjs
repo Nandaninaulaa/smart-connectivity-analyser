@@ -1,8 +1,9 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
 const BASE = "http://127.0.0.1:4173";
-const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090 };
+const TEST_LOCATION = { latitude: 28.6139, longitude: 77.2090, accuracy: 35 };
 
 async function openDashboard(browser, { permission = "denied", blockTiles = false } = {}) {
   const context = await browser.newContext();
@@ -60,6 +61,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
 }
 
 (async () => {
+  fs.mkdirSync("artifacts", { recursive: true });
   const browser = await chromium.launch({ headless: true });
 
   try {
@@ -86,12 +88,20 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     );
 
     assert.equal(await denied.page.locator("#connectivityMap").isVisible(), true);
+    assert.equal(await denied.page.locator(".leaflet-marker-icon").count(), 0,
+      "A denied location request must not leave a fallback/current-location marker.");
     assert.equal(await denied.page.locator("#startTest").isVisible(), true);
     assert.equal(await denied.page.locator("#status").isVisible(), true);
     assert.equal(
       await denied.page.evaluate(() => window.smartConnectivity.getCurrentNetworkData().location),
       null,
       "Denied browser permission must not leave a detected location."
+    );
+    await denied.page.locator("#saveLocation").click();
+    assert.equal(
+      await denied.page.evaluate(() => localStorage.getItem("savedConnectivityLocations")),
+      null,
+      "The default map center must never be saved as the user's current location."
     );
     await denied.context.close();
 
@@ -124,7 +134,7 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
     }, TEST_LOCATION, { timeout: 15000 });
 
     await allowed.page.waitForFunction(() =>
-      /map is centered on your approximate area/i.test(
+      /location detected: 28\.613900, 77\.209000 \(±35 m\)/i.test(
         document.getElementById("locationResult")?.textContent || ""
       )
     );
@@ -138,13 +148,62 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       await allowed.page.locator(".leaflet-marker-icon").count() > 0,
       "The detected location should be represented by a map marker."
     );
-    assert.match(
-      await allowed.page.locator(".leaflet-popup-content").innerText(),
-      /your approximate current area/i
+    const popupText = await allowed.page.locator(".leaflet-popup-content").innerText();
+    assert.match(popupText, /your detected location/i);
+    assert.match(popupText, /28\.613900, 77\.209000/);
+    assert.match(popupText, /Accuracy: ±35 m/);
+    assert.ok(
+      await allowed.page.locator(".leaflet-overlay-pane path").count() > 0,
+      "The GPS accuracy radius should be drawn on the map."
     );
+    await allowed.page.screenshot({
+      path: "artifacts/issue-61-map-location-accuracy.png",
+      fullPage: true
+    });
+    assert.equal(await allowed.page.locator("#detectLocationText").innerText(), "Refresh Location");
     assert.equal(await allowed.page.locator("#retryMap").isVisible(), true);
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
+    assert.equal(
+      await allowed.page.evaluate(() => window.smartConnectivity.getCurrentNetworkData().location.accuracy),
+      35
+    );
+
+    // Refreshing must use the new browser-provided GPS fix, not retain the old marker.
+    await allowed.context.setGeolocation({
+      latitude: 28.6145,
+      longitude: 77.2101,
+      accuracy: 80
+    });
+    assert.equal(await allowed.page.locator("#detectLocation").isEnabled(), true);
+    // Exercise the refresh handler with a new test fix. The initial fix above
+    // still comes from Chromium's real navigator.geolocation implementation.
+    await allowed.page.evaluate(() => {
+      window.smartConnectivity.detectLocation({
+        getCurrentPosition(success, _error, options) {
+          window.__refreshGeolocationOptions = options;
+          success({
+            coords: { latitude: 28.6145, longitude: 77.2101, accuracy: 80 },
+            timestamp: Date.now()
+          });
+        }
+      });
+    });
+    await allowed.page.waitForFunction(() => {
+      const location = window.smartConnectivity.getCurrentNetworkData().location;
+      return location &&
+        location.latitude === 28.6145 &&
+        location.longitude === 77.2101;
+    });
+    assert.deepEqual(
+      await allowed.page.evaluate(() => window.__refreshGeolocationOptions),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+    );
+    await allowed.page.waitForFunction(() =>
+      /28\.614500, 77\.210100/.test(
+        document.querySelector(".leaflet-popup-content")?.textContent || ""
+      )
+    );
 
     const requestsBeforeRetry = allowed.getTileRequests();
     await allowed.page.locator("#retryMap").click();
@@ -158,17 +217,17 @@ async function openDashboard(browser, { permission = "denied", blockTiles = fals
       await allowed.page.evaluate(() => {
         const location = window.smartConnectivity.getCurrentNetworkData().location;
         return location &&
-          location.latitude === 28.6139 &&
-          location.longitude === 77.2090;
+          location.latitude === 28.6145 &&
+          location.longitude === 77.2101;
       }),
       true,
-      "The actual browser location should remain available after tile retry."
+      "The refreshed location should remain available after tile retry."
     );
     assert.equal(await allowed.page.locator("#startTest").isVisible(), true);
     assert.equal(await allowed.page.locator("#status").isVisible(), true);
     await allowed.context.close();
 
-    console.log("Issue #15 browser scenarios passed: Chromium-denied permission, Chromium-granted geolocation, configured test coordinates, tile failure/retry, map marker, and dashboard availability.");
+    console.log("Issue #61 browser scenarios passed: Chromium-denied permission, Chromium-granted geolocation, configured test coordinates, tile failure/retry, map marker, and dashboard availability.");
   } finally {
     await browser.close();
   }

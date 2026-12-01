@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const {
     normalizeNetworkInterfaces,
     resolveNetworkInterfaceSelection,
-    buildNetworkQualityUrl
+    buildNetworkQualityUrl,
+    requestNetworkQualityWithProgress
 } = require("../js/script.js");
 
 const DISCOVERED = {
@@ -115,5 +116,61 @@ describe("Network quality request URL", () => {
 
         assert.equal(parsed.searchParams.get("profile"), "quick");
         assert.equal(parsed.searchParams.has("interface"), false);
+    });
+
+    test("forwards selected interface to EventSource stream and JSON fallback", async () => {
+        let streamUrl = null;
+        class FakeEventSource {
+            constructor(url) {
+                streamUrl = url;
+                this.listeners = {};
+            }
+            addEventListener(name, handler) {
+                this.listeners[name] = handler;
+            }
+            close() {}
+            emit(name, data) {
+                this.listeners[name]?.({ data: JSON.stringify(data) });
+            }
+        }
+
+        let createdSource;
+        class CapturingEventSource extends FakeEventSource {
+            constructor(url) {
+                super(url);
+                createdSource = this;
+            }
+        }
+
+        const streamPromise = requestNetworkQualityWithProgress("quick", {
+            EventSourceImpl: CapturingEventSource,
+            interfaceId: "en0"
+        });
+        createdSource.emit("result", { ping_ms: 12, status: "excellent" });
+        createdSource.emit("done", { status: "completed" });
+        await streamPromise;
+
+        const parsedStream = new URL(streamUrl);
+        assert.equal(parsedStream.pathname, "/api/network-quality/stream");
+        assert.equal(parsedStream.searchParams.get("profile"), "quick");
+        assert.equal(parsedStream.searchParams.get("interface"), "en0");
+
+        let fallbackUrl = null;
+        await requestNetworkQualityWithProgress("quick", {
+            EventSourceImpl: null,
+            interfaceId: "en0",
+            fetchImpl: async (url) => {
+                fallbackUrl = url;
+                return {
+                    ok: true,
+                    json: async () => ({ ping_ms: 15, status: "excellent" })
+                };
+            }
+        });
+
+        const parsedFallback = new URL(fallbackUrl);
+        assert.equal(parsedFallback.pathname, "/api/network-quality");
+        assert.equal(parsedFallback.searchParams.get("profile"), "quick");
+        assert.equal(parsedFallback.searchParams.get("interface"), "en0");
     });
 });
