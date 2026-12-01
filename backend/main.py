@@ -1246,12 +1246,21 @@ async def measure_with_tcp_fallback_async(
     return summarize_ping(target, packet_count, probe_times, packet_loss, "tcp")
 
 
-async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT):
+async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT, interface=None):
     """Run ping asynchronously so an SSE disconnect can cancel its child."""
     target = "1.1.1.1"
     timeout_seconds = 2
-    command = build_ping_command(
-        target, packet_count, timeout_seconds, platform.system()
+    selected_interface = validate_network_interface(interface)
+    command = (
+        build_ping_command(target, packet_count, timeout_seconds, platform.system())
+        if selected_interface == "auto"
+        else build_ping_command(
+            target,
+            packet_count,
+            timeout_seconds,
+            platform.system(),
+            interface=selected_interface,
+        )
     )
     subprocess_timeout = max(30, packet_count * 2 + 10)
     process = None
@@ -1266,19 +1275,35 @@ async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT):
             process.communicate(),
             timeout=subprocess_timeout,
         )
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+    except HTTPException:
+        raise
     except FileNotFoundError:
+        if selected_interface != "auto":
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "The ping command is not available; selected-interface "
+                    "diagnostics cannot run without it."
+                ),
+            )
         return await measure_with_tcp_fallback_async(
             target, packet_count, timeout_seconds,
             "The ping command is not available on this server.",
         )
     except asyncio.TimeoutError:
         await _stop_ping_process(process)
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
         raise HTTPException(status_code=504, detail="Ping measurement timed out.")
     except asyncio.CancelledError:
         await _stop_ping_process(process)
         raise
     except Exception as error:
         await _stop_ping_process(process)
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
         raise HTTPException(
             status_code=500, detail="Ping measurement failed."
         ) from error
@@ -1293,6 +1318,17 @@ async def measure_ping_async(packet_count=DEFAULT_PACKET_COUNT):
     except HTTPException as error:
         if error.status_code != 503:
             raise
+        if selected_interface != "auto":
+            validate_network_interface(selected_interface)
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Ping measurement failed on interface "
+                    f"'{selected_interface}': {error.detail}. "
+                    "TCP fallback is disabled because it cannot be bound "
+                    "to the selected interface."
+                ),
+            )
         return await measure_with_tcp_fallback_async(
             target, packet_count, timeout_seconds, error.detail
         )
@@ -1306,7 +1342,7 @@ def encode_sse_event(event, payload):
     )
 
 
-async def diagnostic_progress_events(request, profile_id=None):
+async def diagnostic_progress_events(request, profile_id=None, interface=None):
     """Yield truthful progress for the backend ping and cancel it on disconnect."""
     yield "retry: 0\n\n"
     profile = get_profile(profile_id) if profile_id else None
@@ -1318,7 +1354,13 @@ async def diagnostic_progress_events(request, profile_id=None):
         "completed": [],
     })
 
-    task = asyncio.create_task(measure_ping_async(packet_count))
+    # Preserve the single-argument call signature when no interface was supplied.
+    measure_coro = (
+        measure_ping_async(packet_count)
+        if interface is None
+        else measure_ping_async(packet_count, interface=interface)
+    )
+    task = asyncio.create_task(measure_coro)
     last_heartbeat = asyncio.get_running_loop().time()
     try:
         while not task.done():
@@ -1435,6 +1477,7 @@ def get_diagnostic_profiles():
 def network_quality_stream(
     request: Request,
     profile: str | None = Query(default=None),
+    interface: str | None = Query(default=None, max_length=128),
 ):
     if profile is not None:
         try:
@@ -1449,8 +1492,11 @@ def network_quality_stream(
                 },
             )
 
+    if interface is not None:
+        validate_network_interface(interface)
+
     return StreamingResponse(
-        diagnostic_progress_events(request, profile),
+        diagnostic_progress_events(request, profile, interface=interface),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
