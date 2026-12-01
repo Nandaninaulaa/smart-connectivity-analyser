@@ -18,6 +18,7 @@ import sqlite3
 import json
 import math
 import shutil
+from datetime import datetime, timedelta, timezone
 
 import torch
 import torch.nn as nn
@@ -69,12 +70,40 @@ SEQUENCE_LENGTH = 8
 
 MIN_TRAINING_RECORDS = 50
 
+_USE_CONFIGURED_RETENTION = object()
+
 
 # ============================================================
 # DATABASE
 # ============================================================
 
-def load_network_data(retention_cutoff=None):
+def _get_retention_cutoff():
+    """Return the configured retention cutoff, or None when not configured."""
+    if not DB_PATH.exists():
+        return None
+
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+    try:
+        try:
+            row = connection.execute(
+                "SELECT retention_days FROM network_history_settings WHERE id = 1"
+            ).fetchone()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return None
+            raise
+        if row is None or row["retention_days"] is None:
+            return None
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            days=int(row["retention_days"])
+        )
+        return to_canonical_utc(cutoff.isoformat())
+    finally:
+        connection.close()
+
+
+def load_network_data(retention_cutoff=_USE_CONFIGURED_RETENTION):
     """Load real network measurements from SQLite.
 
     When ``retention_cutoff`` is an ISO 8601 UTC string, records whose
@@ -86,6 +115,9 @@ def load_network_data(retention_cutoff=None):
 
     if not DB_PATH.exists():
         return []
+
+    if retention_cutoff is _USE_CONFIGURED_RETENTION:
+        retention_cutoff = _get_retention_cutoff()
 
     connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
