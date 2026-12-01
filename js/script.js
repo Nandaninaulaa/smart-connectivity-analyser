@@ -1816,10 +1816,13 @@ function cancellableProbeDelay(ms, cancellationPromise) {
 }
 
 // Run one probe operation with bounded retries. `operation` receives
-// the 1-based attempt number and must throw on failure. The returned
-// value is the single result of the one successful attempt, so retries
-// can never duplicate a persisted test record — persistence happens
-// once per run in startNetworkTest, after all probes have finished.
+// the 1-based attempt number and a deadline signal, and must throw on
+// failure. The deadline signal aborts when the overall time budget
+// (config.maxTotalMs) expires, so an attempt that starts just before
+// the deadline cannot run past it. The returned value is the single
+// result of the one successful attempt, so retries can never duplicate
+// a persisted test record — persistence happens once per run in
+// startNetworkTest, after all probes have finished.
 // A stage stays "started" in the UI while its probe retries, so a
 // retry is never shown as a successful measurement.
 async function runProbeWithRetries(operation, options = {}) {
@@ -1831,14 +1834,35 @@ async function runProbeWithRetries(operation, options = {}) {
             ? activeDiagnosticCancellationPromise
             : options.cancellationPromise;
     const startedAt = Date.now();
+    // Hard deadline for the whole probe: no attempt may run past it,
+    // even one that started just before it. Each attempt gets a
+    // deadline signal that fires when the budget expires, so the cap
+    // is enforced on the attempt itself — not only between retries.
+    const deadlineAt = startedAt + config.maxTotalMs;
     let lastError = null;
 
     for (let attempt = 1; attempt <= config.maxAttempts; attempt++) {
         if (isCancelled()) {
             throw new Error("Diagnostic cancelled.");
         }
+        // Never start an attempt with no time left in the budget.
+        if (Date.now() >= deadlineAt) {
+            throw lastError || new Error("Probe timed out: total time budget exceeded.");
+        }
+        const attemptController = new AbortController();
+        const deadlineTimer = setTimeout(
+            () => attemptController.abort(),
+            deadlineAt - Date.now()
+        );
         try {
-            return await operation(attempt);
+            return await Promise.race([
+                operation(attempt, attemptController.signal),
+                new Promise((_, reject) => {
+                    attemptController.signal.addEventListener("abort", () => {
+                        reject(new Error("Probe timed out: total time budget exceeded."));
+                    }, { once: true });
+                })
+            ]);
         } catch (error) {
             lastError = error;
             // Cancellation and permanent errors stop the retry loop at
@@ -1851,6 +1875,8 @@ async function runProbeWithRetries(operation, options = {}) {
                 throw error;
             }
             await cancellableProbeDelay(delay, cancellationPromise);
+        } finally {
+            clearTimeout(deadlineTimer);
         }
     }
     throw lastError;
@@ -2471,14 +2497,18 @@ async function fetchNetworkQualityJson(profileId = null, fetchImpl = fetch) {
     // AbortController so a timeout on one attempt cannot abort a
     // later retry. The HTTP status is attached to the error so the
     // retry helper can tell a retryable 5xx from a permanent 4xx.
-    return runProbeWithRetries(async () => {
+    return runProbeWithRetries(async (attempt, deadlineSignal) => {
         const controller = new AbortController();
         activeDiagnosticAbortControllers.add(controller);
         try {
             const response = await fetchImpl(buildNetworkQualityJsonUrl(API_BASE, profileId), {
                 method: "GET",
                 cache: "no-store",
-                signal: controller.signal
+                // The overall 20s budget aborts the in-flight request
+                // too — a slow attempt cannot run past the deadline.
+                signal: deadlineSignal
+                    ? AbortSignal.any([controller.signal, deadlineSignal])
+                    : controller.signal
             });
             if (!response.ok) {
                 const detail = await readApiError(response);
@@ -2640,14 +2670,20 @@ async function runBackendDnsCheck() {
     // unchanged. A permanent failure still ends as null, exactly as
     // before — only the transient cases get another attempt.
     try {
-        return await runProbeWithRetries(async () => {
+        return await runProbeWithRetries(async (attempt, deadlineSignal) => {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 10000);
             activeDiagnosticAbortControllers.add(controller);
             try {
                 const response = await fetch(
                     `${API_BASE}/dns-check`,
-                    { method: "GET", cache: "no-store", signal: controller.signal }
+                    {
+                        method: "GET",
+                        cache: "no-store",
+                        signal: deadlineSignal
+                            ? AbortSignal.any([controller.signal, deadlineSignal])
+                            : controller.signal
+                    }
                 );
                 if (!response.ok) {
                     const error = new Error(`DNS check API returned ${response.status}`);
@@ -2696,7 +2732,7 @@ function formatDnsStatus(result) {
     // timeout is unchanged. A permanent failure still ends as null,
     // exactly as before.
     try {
-        return await runProbeWithRetries(async () => {
+        return await runProbeWithRetries(async (attempt, deadlineSignal) => {
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 5000);
             activeDiagnosticAbortControllers.add(controller);
@@ -2706,7 +2742,9 @@ function formatDnsStatus(result) {
                     {
                         method: "GET",
                         cache: "no-store",
-                        signal: controller.signal
+                        signal: deadlineSignal
+                            ? AbortSignal.any([controller.signal, deadlineSignal])
+                            : controller.signal
                     }
                 );
 
