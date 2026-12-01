@@ -337,3 +337,75 @@ def test_ai_status_passes_cutoff_to_load_network_data(client, monkeypatch):
     response = client.get("/api/ai/status")
     assert response.status_code == 200
     assert captured.get("retention_cutoff") == cutoff
+
+
+def test_final_predictor_applies_retention_during_training_and_prediction(tmp_path, monkeypatch):
+    """Expired rows must not enter training, stale checks, refreshes, or predictions."""
+    import sqlite3
+    import numpy as np
+    from backend.final_predictor import FinalConnectivityPredictor, FEATURES
+
+    db = tmp_path / "retention.db"
+    now = datetime.now(timezone.utc)
+    timestamps = [(now - timedelta(days=10)).isoformat()]
+    timestamps.extend(
+        (now - timedelta(hours=9 - index)).isoformat()
+        for index in range(10)
+    )
+
+    connection = sqlite3.connect(db)
+    connection.execute(
+        "CREATE TABLE network_history_settings (id INTEGER PRIMARY KEY, retention_days INTEGER)"
+    )
+    connection.execute(
+        "INSERT INTO network_history_settings (id, retention_days) VALUES (1, 7)"
+    )
+    connection.execute(
+        """
+        CREATE TABLE network_tests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            download_mbps REAL, upload_mbps REAL, ping_ms REAL,
+            jitter_ms REAL, packet_loss REAL, connectivity_score REAL
+        )
+        """
+    )
+    values = (50.0, 20.0, 25.0, 3.0, 0.2, 85.0)
+    for timestamp in timestamps:
+        connection.execute(
+            """
+            INSERT INTO network_tests
+                (timestamp, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, connectivity_score)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (timestamp, *values),
+        )
+    connection.commit()
+    connection.close()
+
+    predictor = FinalConnectivityPredictor(db_path=db)
+    assert predictor._load_complete_data().shape == (10, len(FEATURES))
+
+    class FakeModel:
+        def predict(self, samples):
+            assert samples.shape == (1, 8 * len(FEATURES))
+            return np.array([85.0])
+
+    trained_sizes = []
+    def fake_fit(data):
+        trained_sizes.append(len(data))
+        return FakeModel(), len(data) - 8
+
+    monkeypatch.setattr(predictor, "_fit", fake_fit)
+    assert predictor.train() is True
+    assert trained_sizes == [10]
+    assert predictor.record_count == 10
+    assert predictor.check_staleness() is False
+    assert predictor.refresh_if_stale() is False
+    assert predictor.predict() == 85.0
+
+    # Explicit None remains an escape hatch for callers that intentionally
+    # need an unfiltered data read.
+    assert predictor._load_complete_data(retention_cutoff=None).shape == (
+        11, len(FEATURES)
+    )
