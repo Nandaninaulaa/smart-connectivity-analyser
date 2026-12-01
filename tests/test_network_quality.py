@@ -392,7 +392,7 @@ def test_custom_thresholds_drive_alerts_and_keep_four_level_status(client, monke
     data = client.get("/api/network-quality").json()
 
     # 12.47 ms is above the custom 10 ms warning but below twice that limit.
-    assert data["status"] == "average"
+    assert data["status"] == "fair"
     assert [alert["metric"] for alert in data["alerts"]] == ["latency_ms"]
     assert "10ms warning threshold" in data["alerts"][0]["message"]
 
