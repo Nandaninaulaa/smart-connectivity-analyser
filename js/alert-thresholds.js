@@ -45,6 +45,9 @@ function validateAlertThresholds(values) {
 
 function evaluateNetworkAlerts(metrics, thresholds = DEFAULT_ALERT_THRESHOLDS) {
     const config = validateAlertThresholds(thresholds);
+    const defaultsInUse = Object.keys(DEFAULT_ALERT_THRESHOLDS).every(
+        (name) => config[name] === DEFAULT_ALERT_THRESHOLDS[name]
+    );
     const sources = {
         latency_ms: ["latency_ms", "ping_ms", "ping"],
         jitter_ms: ["jitter_ms", "jitter"],
@@ -58,6 +61,8 @@ function evaluateNetworkAlerts(metrics, thresholds = DEFAULT_ALERT_THRESHOLDS) {
     const alerts = [];
 
     for (const name of Object.keys(sources)) {
+        // Legacy dashboard recommendations did not warn on jitter by default.
+        if (name === "jitter_ms" && defaultsInUse) continue;
         const key = sources[name].find((candidate) => metrics?.[candidate] !== undefined && metrics[candidate] !== null);
         if (!key) continue;
         const value = metrics[key];
