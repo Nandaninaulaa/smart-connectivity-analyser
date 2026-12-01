@@ -64,6 +64,25 @@ describe("configurable network alert thresholds", () => {
         }), []);
     });
 
+    test("does not add jitter warnings with legacy defaults", () => {
+        assert.deepEqual(evaluateNetworkAlerts({
+            latency_ms: 40,
+            jitter_ms: 80,
+            packet_loss_percent: 0
+        }), []);
+    });
+
+    test("allows jitter warnings when a custom threshold is configured", () => {
+        const alerts = evaluateNetworkAlerts({
+            jitter_ms: 15
+        }, {
+            ...DEFAULT_ALERT_THRESHOLDS,
+            jitter_ms: 10
+        });
+        assert.equal(alerts.length, 1);
+        assert.equal(alerts[0].metric, "jitter_ms");
+    });
+
     test("uses configured limits in alert explanations", () => {
         const alerts = evaluateNetworkAlerts({
             latency_ms: 80,
