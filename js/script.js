@@ -506,6 +506,16 @@ function hasNewMeasurements() {
     );
 }
 
+function applyThresholdQualityStatus(indicator, thresholdStatus) {
+    if (!thresholdStatus) return indicator;
+
+    return {
+        ...indicator,
+        status: thresholdStatus.charAt(0).toUpperCase() + thresholdStatus.slice(1),
+        dotClass: thresholdStatus
+    };
+}
+
 function applyConnectivityStatusIndicator(score = currentMetrics.score) {
     let indicator = resolveConnectivityIndicator(score, {
         isOffline: isDeviceOffline(),
@@ -518,15 +528,10 @@ function applyConnectivityStatusIndicator(score = currentMetrics.score) {
             jitter_ms: currentMetrics.jitter,
             packet_loss_percent: currentMetrics.packetLoss
         }, alertThresholds);
-        const severity = { excellent: 0, good: 1, fair: 2, poor: 3 };
-        const currentSeverity = severity[String(indicator.status).toLowerCase()] ?? 0;
-        if (thresholdStatus && severity[thresholdStatus] > currentSeverity) {
-            indicator = {
-                ...indicator,
-                status: thresholdStatus.charAt(0).toUpperCase() + thresholdStatus.slice(1),
-                dotClass: thresholdStatus
-            };
-        }
+        // Configured thresholds are authoritative in both directions: a
+        // relaxed threshold may improve the status, while a stricter one
+        // may downgrade it. Do not retain a stale score-based severity.
+        indicator = applyThresholdQualityStatus(indicator, thresholdStatus);
     }
 
     if (typeof document === "undefined") {
@@ -5302,6 +5307,7 @@ if (typeof module !== "undefined" && module.exports) {
         isDeviceOffline,
         clearLiveMetrics,
         applyConnectivityStatusIndicator,
+        applyThresholdQualityStatus,
         updateDashboard,
         updateNetworkStatus,
         handleConnectivityTransition,
