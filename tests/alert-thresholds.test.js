@@ -8,6 +8,8 @@ const {
     classifyNetworkQuality
 } = require("../js/alert-thresholds.js");
 
+const { applyThresholdQualityStatus } = require("../js/script.js");
+
 describe("configurable network alert thresholds", () => {
     test("uses the legacy warning defaults", () => {
         assert.deepEqual(DEFAULT_ALERT_THRESHOLDS, {
@@ -101,6 +103,26 @@ describe("configurable network alert thresholds", () => {
 
     test("preserves legacy dashboard classification at defaults", () => {
         assert.equal(classifyNetworkQuality({ latency_ms: 75 }), null);
+    });
+
+    test("applies configured quality status when thresholds are stricter or more relaxed", () => {
+        const original = { status: "Poor", dotClass: "poor", source: "score" };
+
+        const relaxed = applyThresholdQualityStatus(original, "good");
+        assert.deepEqual(relaxed, {
+            status: "Good",
+            dotClass: "good",
+            source: "score"
+        });
+
+        const stricter = applyThresholdQualityStatus(original, "excellent");
+        assert.deepEqual(stricter, {
+            status: "Excellent",
+            dotClass: "excellent",
+            source: "score"
+        });
+
+        assert.equal(applyThresholdQualityStatus(original, null), original);
     });
 
     test("retains four status levels for custom thresholds", () => {
