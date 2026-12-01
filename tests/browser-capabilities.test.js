@@ -170,6 +170,15 @@ test("map retry restores a previously detected location and marker", () => {
         bindPopup() { return this; },
         openPopup() { return this; }
       };
+    },
+    circle(point, options) {
+      return {
+        point,
+        options,
+        addTo() { return this; },
+        setLatLng(nextPoint) { this.point = nextPoint; return this; },
+        setRadius(radius) { this.options.radius = radius; return this; }
+      };
     }
   };
 
@@ -205,10 +214,10 @@ test("map retry restores a previously detected location and marker", () => {
     retryMapLoading();
     assert.deepEqual(mapInstance.center, {
       point: [28.6139, 77.2090],
-      zoom: 14
+      zoom: 18
     });
     assert.equal(markerCount, 1);
-    assert.match(elements.get("locationResult").textContent, /map is centered/i);
+    assert.match(elements.get("locationResult").textContent, /location detected:/i);
 
     // Tile failures expose retry; retry redraws the existing tile layer.
     tileLayer.handlers.tileerror();
@@ -228,7 +237,7 @@ test("map retry restores a previously detected location and marker", () => {
       }
     });
     assert.equal(smartConnectivity.getCurrentNetworkData().location, null);
-    assert.equal(mapInstance.removedLayers.length, 1);
+    assert.equal(mapInstance.removedLayers.length, 2, "The stale marker and accuracy circle should both be removed.");
     assert.match(elements.get("locationResult").textContent, /previous location was cleared/i);
   } finally {
     if (previousDocument === undefined) delete global.document;

@@ -17,5 +17,5 @@ test("connectivity map handles denied/allowed location and tile-service failures
     [result.stdout, result.stderr].filter(Boolean).join("\n") ||
       "Connectivity map browser scenarios failed."
   );
-  assert.match(result.stdout, /Issue #15 browser scenarios passed/);
+  assert.match(result.stdout, /Issue #61 browser scenarios passed/);
 });

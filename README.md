@@ -22,6 +22,7 @@ The project combines a static web dashboard with a Python API. The browser runs 
 - Offers **quick**, **detailed**, and **stability** diagnostic profiles.
 - Streams diagnostic stage updates to the dashboard using Server-Sent Events (SSE).
 - Represents failed or unavailable measurements as unavailable (null/failed status), rather than inventing a successful zero measurement.
+- Shows a measurement that could not be obtained (missing, failed, negative, out of range or not a number) as "Unavailable" and stores it as `null`. It is never turned into `0` and is left out of session averages, peak speed and the history chart, while a real measured `0` stays `0`. After a live test in which some measurements failed, the dashboard lists them (for example "Could not measure ping and jitter.").
 
 ### History and dashboard
 
@@ -401,6 +402,6 @@ Never commit API keys, passwords, tokens, private data, local databases, or unre
 
 Check the repository for a LICENSE file before reusing or redistributing this project. If no license file is present, do not assume that the repository grants permission to reuse or redistribute the code.
 
-## Maintainer
+## Project Lead
 
 **Saurabh Wagh** · [GitHub](https://github.com/saurabhwagh01)
