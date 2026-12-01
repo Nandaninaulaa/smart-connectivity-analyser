@@ -153,6 +153,31 @@ test("the total-time budget stops retries before the attempt cap", async () => {
     assert.equal(calls, 2);
 });
 
+test("an in-progress attempt cannot exceed the overall time budget", async () => {
+    let calls = 0;
+    let deadlineSignalAborted = false;
+    const started = Date.now();
+    await assert.rejects(
+        runProbeWithRetries(async (attempt, deadlineSignal) => {
+            calls++;
+            deadlineSignal.addEventListener("abort", () => {
+                deadlineSignalAborted = true;
+            });
+            // Never settles on its own — only the deadline can end it.
+            await new Promise(() => {});
+        }, {
+            config: { maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 5, maxTotalMs: 100 },
+            isCancelled: neverCancelled,
+            cancellationPromise: neverCancels
+        }),
+        /total time budget/
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(calls, 1);
+    assert.equal(deadlineSignalAborted, true);
+    assert.ok(elapsed < 1000, `attempt ran ${elapsed}ms, past the 100ms budget`);
+});
+
 test("network-quality probe retries transient failures and returns one result", async () => {
     let calls = 0;
     const result = await fetchNetworkQualityJson(null, async () => {
