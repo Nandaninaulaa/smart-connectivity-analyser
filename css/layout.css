@@ -1,0 +1,175 @@
+/*
+ * Dashboard layout refinements for issue #134.
+ * Loaded after the legacy inline rules so layout fixes stay centralized.
+ */
+
+/* Every top-level dashboard section starts as a full-width row.
+   Explicit card classes below opt into the two-column dashboard layout. */
+.dashboard-container {
+  align-items: stretch;
+}
+
+.dashboard-container > section {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.dashboard-container > .dashboard-header {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.dashboard-container > .score-card,
+.dashboard-container > .metrics-card,
+.dashboard-container > .history-card,
+.dashboard-container > .session-card,
+.dashboard-container > .ai-card {
+  min-width: 0;
+}
+
+/* Keep related network statistics and their values visually consistent. */
+.metric-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 8.5rem;
+}
+
+.metric-card .metric-value {
+  display: flex;
+  align-items: flex-end;
+  min-height: 2.25rem;
+}
+
+.metric-card > p:last-child {
+  margin-top: auto;
+}
+
+.ai-card > div:last-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Separate history actions from the filter panel and allow the toolbar to wrap. */
+.history-toolbar {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.history-toolbar > div:first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.history-toolbar > div:nth-child(2) {
+  display: flex;
+  flex: 1 1 22rem;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.history-toolbar .control-btn {
+  max-width: 100%;
+}
+
+.history-filters {
+  width: 100%;
+  min-width: 0;
+}
+
+.history-card .chart-container {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#networkChart,
+#forecastChart {
+  max-width: 100%;
+}
+
+/* Tablet and small desktop: keep the established score/metrics and
+   history/session pairings, but give every other section a full row. */
+@media (min-width: 640px) {
+  .dashboard-container {
+    column-gap: 1rem;
+    row-gap: 1.1rem;
+  }
+
+  .dashboard-container > .score-card {
+    grid-column: span 5;
+  }
+
+  .dashboard-container > .metrics-card {
+    grid-column: span 7;
+  }
+
+  .dashboard-container > .history-card {
+    grid-column: span 8;
+  }
+
+  .dashboard-container > .session-card {
+    grid-column: span 4;
+  }
+
+  .dashboard-container > .ai-card {
+    grid-column: span 6;
+  }
+}
+
+/* Wide desktop: rebalance the primary score and metrics cards. */
+@media (min-width: 1024px) {
+  .dashboard-container > .score-card {
+    grid-column: span 4;
+  }
+
+  .dashboard-container > .metrics-card {
+    grid-column: span 8;
+  }
+}
+
+/* Avoid cramped controls and horizontal overflow on narrow screens. */
+@media (max-width: 639px) {
+  .dashboard-container {
+    gap: 0.9rem;
+  }
+
+  .dashboard-header {
+    align-items: stretch;
+  }
+
+  .dashboard-header nav {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  #startTest {
+    width: 100%;
+  }
+
+  .history-toolbar > div:nth-child(2) {
+    width: 100%;
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .history-toolbar .control-btn {
+    flex: 1 1 8rem;
+  }
+
+  .history-card .chart-container {
+    height: 260px;
+    min-height: 240px;
+  }
+
+  .history-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Keep tablet filter controls from pushing the history card wider. */
+@media (min-width: 640px) and (max-width: 900px) {
+  .history-toolbar > div:nth-child(2) {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+}
