@@ -483,6 +483,34 @@
     </div>
   </section>
 
+  <!-- NETWORK ALERT THRESHOLDS -->
+  <section class="glass-card p-5 md:p-6 space-y-4" aria-labelledby="alertThresholdHeading">
+    <div>
+      <h2 id="alertThresholdHeading" class="text-lg font-bold">Network Alert Thresholds</h2>
+      <p class="text-xs text-slate-600">Set warning limits for latency, jitter and packet loss. Changes are saved by the backend.</p>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div class="history-filter-group">
+        <label for="alertLatency">Latency (ms)</label>
+        <input id="alertLatency" type="number" min="0" max="5000" step="any" inputmode="decimal" value="100">
+      </div>
+      <div class="history-filter-group">
+        <label for="alertJitter">Jitter (ms)</label>
+        <input id="alertJitter" type="number" min="0" max="1000" step="any" inputmode="decimal" value="20">
+      </div>
+      <div class="history-filter-group">
+        <label for="alertPacketLoss">Packet loss (%)</label>
+        <input id="alertPacketLoss" type="number" min="0" max="100" step="any" inputmode="decimal" value="2">
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button id="saveAlertThresholds" type="button" class="control-btn">Save thresholds</button>
+      <button id="resetAlertThresholds" type="button" class="control-btn">Reset to defaults</button>
+      <p id="alertThresholdMessage" class="text-xs text-slate-600" role="status" aria-live="polite"></p>
+    </div>
+    <p class="text-xs text-slate-500">Allowed ranges: latency 0–5000 ms, jitter 0–1000 ms, packet loss 0–100%.</p>
+  </section>
+
   <!-- NETWORK HISTORY -->
   <section id="history" class="history-card glass-card p-5 md:p-6 space-y-4" aria-labelledby="historyHeading">
 
@@ -902,6 +930,7 @@
 <script src="js/connectivity-score.js"></script>
 <script src="js/metrics.js"></script>
 <script src="js/network-status.js"></script>
+<script src="js/alert-thresholds.js"></script>
 
 <!-- PRIMARY JAVASCRIPT -->
 <script src="js/script.js"></script>

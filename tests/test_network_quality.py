@@ -314,3 +314,98 @@ def test_network_quality_response_keeps_legacy_fields(client, monkeypatch):
         "jitter_ms",
         "status",
     }.issubset(data)
+
+
+
+def test_alert_threshold_defaults_preserve_existing_values(client):
+    response = client.get("/api/alert-thresholds")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["thresholds"] == {
+        "latency_ms": 100.0,
+        "jitter_ms": 20.0,
+        "packet_loss_percent": 2.0,
+    }
+    assert data["units"] == {
+        "latency_ms": "ms",
+        "jitter_ms": "ms",
+        "packet_loss_percent": "%",
+    }
+
+
+def test_custom_thresholds_are_persisted_across_database_reinitialization(client):
+    values = {
+        "latency_ms": 75,
+        "jitter_ms": 12.5,
+        "packet_loss_percent": 1.5,
+    }
+    update = client.put("/api/alert-thresholds", json=values)
+    assert update.status_code == 200
+
+    # Simulate application startup against the same configured SQLite database.
+    main.initialize_database()
+    response = client.get("/api/alert-thresholds")
+
+    assert response.status_code == 200
+    assert response.json()["thresholds"] == values
+
+    reset = client.post("/api/alert-thresholds/reset")
+    assert reset.status_code == 200
+    assert reset.json()["thresholds"] == {
+        "latency_ms": 100.0,
+        "jitter_ms": 20.0,
+        "packet_loss_percent": 2.0,
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"latency_ms": "", "jitter_ms": 20, "packet_loss_percent": 2},
+        {"latency_ms": 100, "jitter_ms": 20},
+        {"latency_ms": 5001, "jitter_ms": 20, "packet_loss_percent": 2},
+        {"latency_ms": 100, "jitter_ms": 20, "packet_loss_percent": 101},
+        {"latency_ms": True, "jitter_ms": 20, "packet_loss_percent": 2},
+        {"latency_ms": 100, "jitter_ms": 20, "packet_loss_percent": 2, "unknown": 1},
+    ],
+)
+def test_alert_thresholds_reject_invalid_values(client, payload):
+    response = client.put("/api/alert-thresholds", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["detail"]
+
+
+def test_custom_thresholds_drive_alerts_and_keep_four_level_status(client, monkeypatch):
+    fake_ping(monkeypatch, stdout=LINUX_OUTPUT)
+    update = client.put(
+        "/api/alert-thresholds",
+        json={
+            "latency_ms": 10,
+            "jitter_ms": 1000,
+            "packet_loss_percent": 100,
+        },
+    )
+    assert update.status_code == 200
+
+    data = client.get("/api/network-quality").json()
+
+    # 12.47 ms is above the custom 10 ms warning but below twice that limit.
+    assert data["status"] == "fair"
+    assert [alert["metric"] for alert in data["alerts"]] == ["latency_ms"]
+    assert "10ms warning threshold" in data["alerts"][0]["message"]
+
+
+def test_missing_measurements_do_not_create_threshold_alerts(client, monkeypatch):
+    fake_ping(
+        monkeypatch,
+        stdout="10 packets transmitted, 0 received, 100% packet loss",
+    )
+
+    data = client.get("/api/network-quality").json()
+
+    assert data["status"] == "unreachable"
+    assert data["ping_ms"] is None
+    assert data["jitter_ms"] is None
+    assert data["alerts"] == []

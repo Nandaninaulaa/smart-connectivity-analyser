@@ -90,6 +90,23 @@ var {
     formatNetworkMetric
 } = _metrics;
 
+const _alertThresholds =
+    typeof require === "function"
+        ? require("./alert-thresholds.js")
+        : {
+            DEFAULT_ALERT_THRESHOLDS: globalThis.DEFAULT_ALERT_THRESHOLDS,
+            validateAlertThresholds: globalThis.validateAlertThresholds,
+            evaluateNetworkAlerts: globalThis.evaluateNetworkAlerts,
+            classifyNetworkQuality: globalThis.classifyNetworkQuality
+        };
+
+const alertThresholdDefaults = _alertThresholds.DEFAULT_ALERT_THRESHOLDS;
+const validateAlertThresholdConfig = _alertThresholds.validateAlertThresholds;
+const evaluateNetworkAlertMetrics = _alertThresholds.evaluateNetworkAlerts;
+const classifyNetworkQualityFromThresholds = _alertThresholds.classifyNetworkQuality;
+
+let alertThresholds = { ...alertThresholdDefaults };
+
 const ANOMALY_METRIC_LABELS = Object.freeze({
     download_mbps: "Download speed",
     upload_mbps: "Upload speed",
@@ -136,6 +153,83 @@ function showToast(message) {
     showToast.timeout = setTimeout(() => {
         toast.classList.remove("show");
     }, 3000);
+}
+
+function setAlertThresholdInputs(values) {
+    if ($("alertLatency")) $("alertLatency").value = values.latency_ms;
+    if ($("alertJitter")) $("alertJitter").value = values.jitter_ms;
+    if ($("alertPacketLoss")) $("alertPacketLoss").value = values.packet_loss_percent;
+}
+
+async function loadAlertThresholds() {
+    try {
+        const response = await fetch(`${API_BASE}/alert-thresholds`, { cache: "no-store" });
+        if (!response.ok) throw new Error("Could not load saved alert thresholds.");
+        const data = await response.json();
+        alertThresholds = validateAlertThresholdConfig(data.thresholds);
+        setAlertThresholdInputs(alertThresholds);
+        setText("alertThresholdMessage", "Saved warning thresholds loaded.");
+    } catch (error) {
+        alertThresholds = { ...alertThresholdDefaults };
+        setAlertThresholdInputs(alertThresholds);
+        setText("alertThresholdMessage", error.message || "Using default warning thresholds.");
+    }
+}
+
+async function saveAlertThresholds() {
+    try {
+        const raw = {
+            latency_ms: $("alertLatency")?.value ?? "",
+            jitter_ms: $("alertJitter")?.value ?? "",
+            packet_loss_percent: $("alertPacketLoss")?.value ?? ""
+        };
+        const empty = Object.entries(raw).find(([, value]) => String(value).trim() === "");
+        if (empty) {
+            throw new Error(`${empty[0]} is required; enter a number before saving.`);
+        }
+
+        const candidate = Object.fromEntries(
+            Object.entries(raw).map(([name, value]) => [name, Number(value)])
+        );
+        const normalized = validateAlertThresholdConfig(candidate);
+        const response = await fetch(`${API_BASE}/alert-thresholds`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(normalized)
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof data.detail === "string" ? data.detail : "Invalid alert thresholds.");
+        }
+
+        alertThresholds = validateAlertThresholdConfig(data.thresholds);
+        setAlertThresholdInputs(alertThresholds);
+        setText("alertThresholdMessage", "Alert thresholds saved.");
+        applyConnectivityStatusIndicator();
+        updateNetworkRecommendation();
+        showToast("Network alert thresholds saved.");
+    } catch (error) {
+        setText("alertThresholdMessage", error.message || "Could not save alert thresholds.");
+    }
+}
+
+async function resetAlertThresholds() {
+    try {
+        const response = await fetch(`${API_BASE}/alert-thresholds/reset`, { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof data.detail === "string" ? data.detail : "Could not reset alert thresholds.");
+        }
+
+        alertThresholds = validateAlertThresholdConfig(data.thresholds);
+        setAlertThresholdInputs(alertThresholds);
+        setText("alertThresholdMessage", "Default warning thresholds restored.");
+        applyConnectivityStatusIndicator();
+        updateNetworkRecommendation();
+        showToast("Default alert thresholds restored.");
+    } catch (error) {
+        setText("alertThresholdMessage", error.message || "Could not reset alert thresholds.");
+    }
 }
 
 // ─── Format Metric ─────────────────────────────────────
@@ -196,6 +290,7 @@ async function initializeApplication() {
     wasDeviceOffline = isDeviceOffline();
 
     setupButtons();
+    await loadAlertThresholds();
     await loadDiagnosticProfiles();
     await loadNetworkInterfaces();
     setupNetworkListeners();
@@ -315,6 +410,13 @@ function setupButtons() {
             updateForecastChart(latestForecastData, event.target.value);
         }
     });
+
+    $("saveAlertThresholds")?.addEventListener("click", () => {
+        void saveAlertThresholds();
+    });
+    $("resetAlertThresholds")?.addEventListener("click", () => {
+        void resetAlertThresholds();
+    });
 }
 
 const STATUS_INDICATOR_CLASSES = Object.freeze([
@@ -404,11 +506,33 @@ function hasNewMeasurements() {
     );
 }
 
+function applyThresholdQualityStatus(indicator, thresholdStatus) {
+    if (!thresholdStatus) return indicator;
+
+    return {
+        ...indicator,
+        status: thresholdStatus.charAt(0).toUpperCase() + thresholdStatus.slice(1),
+        dotClass: thresholdStatus
+    };
+}
+
 function applyConnectivityStatusIndicator(score = currentMetrics.score) {
-    const indicator = resolveConnectivityIndicator(score, {
+    let indicator = resolveConnectivityIndicator(score, {
         isOffline: isDeviceOffline(),
         isTesting: testInProgress
     });
+
+    if (!isDeviceOffline() && !testInProgress) {
+        const thresholdStatus = classifyNetworkQualityFromThresholds({
+            latency_ms: currentMetrics.ping,
+            jitter_ms: currentMetrics.jitter,
+            packet_loss_percent: currentMetrics.packetLoss
+        }, alertThresholds);
+        // Configured thresholds are authoritative in both directions: a
+        // relaxed threshold may improve the status, while a stricter one
+        // may downgrade it. Do not retain a stale score-based severity.
+        indicator = applyThresholdQualityStatus(indicator, thresholdStatus);
+    }
 
     if (typeof document === "undefined") {
         return indicator;
@@ -4690,37 +4814,29 @@ async function loadConnectivityForecast(horizons = "1h,6h,24h") {
 }
 
 function updateNetworkRecommendation() {
-    let recommendation =
-        "Continue monitoring your connection.";
+    let recommendation = "Continue monitoring your connection.";
 
     if (isDeviceOffline()) {
         recommendation =
             "No active internet connection detected. Check Wi-Fi, mobile data, or airplane mode settings.";
+    } else {
+        const alerts = evaluateNetworkAlertMetrics({
+            latency_ms: currentMetrics.ping,
+            jitter_ms: currentMetrics.jitter,
+            packet_loss_percent: currentMetrics.packetLoss
+        }, alertThresholds);
 
-    } else if (
-        currentMetrics.ping !== null &&
-        currentMetrics.ping > 100
-    ) {
-        recommendation =
-            "High response latency detected. Try moving closer to your router or checking network congestion.";
-
-    } else if (
-        currentMetrics.download !== null &&
-        currentMetrics.download < 10
-    ) {
-        recommendation =
-            "Download speed is low. Check background downloads and router placement.";
-
-    } else if (
-        currentMetrics.packetLoss !== null &&
-        currentMetrics.packetLoss > 2
-    ) {
-        recommendation =
-            "Packet loss detected. Check your router, Wi-Fi signal and network connection.";
-
-    } else if (currentMetrics.score >= 80) {
-        recommendation =
-            "Your measured network performance looks good.";
+        if (alerts.length > 0) {
+            recommendation = alerts.map((alert) => alert.message).join(" ");
+        } else if (
+            currentMetrics.download !== null &&
+            currentMetrics.download < 10
+        ) {
+            recommendation =
+                "Download speed is low. Check background downloads and router placement.";
+        } else if (currentMetrics.score >= 80) {
+            recommendation = "Your measured network performance looks good.";
+        }
     }
 
     setText("recommendation", recommendation);
@@ -5191,6 +5307,7 @@ if (typeof module !== "undefined" && module.exports) {
         isDeviceOffline,
         clearLiveMetrics,
         applyConnectivityStatusIndicator,
+        applyThresholdQualityStatus,
         updateDashboard,
         updateNetworkStatus,
         handleConnectivityTransition,

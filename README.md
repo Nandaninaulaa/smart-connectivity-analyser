@@ -217,27 +217,65 @@ The interactive API documentation at /docs is the source of truth for request an
 
 | Method | Endpoint | Behaviour |
 |---|---|---|
-| GET | /api/health | Basic service health response. |
-| GET | /api/health/live | Liveness check for the API process. |
-| GET | /api/health/ready | Readiness check for the required SQLite history database; may return 503 when it is unavailable. |
-| GET | /api/ping | Runs the backend ping diagnostic. |
-| GET | /api/network-interfaces | Lists supported network interfaces without exposing IP or hardware addresses. |
-| GET | /api/dns-check | Checks DNS resolution from the backend host, not the user's browser device. |
-| GET | /api/network-protocols | Checks outbound IPv4 and IPv6 reachability from the backend host. |
-| GET | /api/diagnostic-profiles | Returns the available diagnostic profile definitions. |
-| GET | /api/network-quality | Runs a network-quality diagnostic; accepts optional profile and interface query parameters. |
-| GET | /api/network-quality/stream | Streams diagnostic progress as Server-Sent Events; accepts optional profile. |
-| POST | /api/network-test | Validates and stores a measurement record. |
-| GET | /api/network-history | Returns saved history; supports range/date/score filters and optional pagination. |
-| GET | /api/network-history/retention | Reads the configured retention period. |
-| PUT | /api/network-history/retention | Sets retention to 1–3,650 days or null (keep indefinitely); starts bounded cleanup when needed. |
-| DELETE | /api/network-history/selected | Deletes the supplied record IDs. |
-| DELETE | /api/network-history | Deletes all local history records. |
-| GET | /api/ai/status | Reports AI model availability and status metadata. |
-| GET | /api/ai/prediction | Returns an estimated connectivity score when the prediction model is ready. |
-| GET | /api/ai/anomaly | Evaluates the latest eligible record with the anomaly detector. |
-| GET | /api/ai/analyze | Returns combined prediction/anomaly results and component-level errors. |
-| GET | /api/predict/forecast | Returns metric forecasts; accepts optional comma-separated horizons such as 1h,6h,24h. |
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/health` | Check backend health. |
+| GET | `/api/health/live` | Check that the API process is responding. |
+| GET | `/api/health/ready` | Check whether required dependencies are available. |
+| GET | `/api/ping` | Run the backend ping diagnostic. |
+| GET | `/api/network-interfaces` | List supported network interfaces without exposing IP or hardware addresses. |
+| GET | `/api/alert-thresholds` | Read persisted latency, jitter and packet-loss warning thresholds. |
+| PUT | `/api/alert-thresholds` | Update persisted network warning thresholds. |
+| POST | `/api/alert-thresholds/reset` | Restore default network warning thresholds. |
+| GET | `/api/dns-check` | Check whether the backend server can resolve a fixed hostname. |
+| GET | `/api/network-protocols` | Check IPv4 and IPv6 connectivity independently from the backend server. |
+| GET | `/api/diagnostic-profiles` | List the available diagnostic profiles. |
+| GET | `/api/network-quality` | Measure network quality using the backend ping test; accepts optional `profile` and `interface` query parameters. |
+| GET | `/api/network-quality/stream` | Stream diagnostic progress as Server-Sent Events; accepts an optional `profile`. |
+| POST | `/api/network-test` | Validate and save a network test record. |
+| GET | `/api/network-history` | Retrieve historical network records; supports range/date/score filters and optional pagination. |
+| GET | `/api/network-history/retention` | Read the configured history retention period. |
+| PUT | `/api/network-history/retention` | Set retention to 1–3,650 days or `null` to keep records indefinitely; starts bounded cleanup when needed. |
+| DELETE | `/api/network-history/selected` | Delete the supplied history record IDs. |
+| DELETE | `/api/network-history` | Delete all saved network history. |
+| GET | `/api/ai/status` | Check AI model availability and status metadata. |
+| GET | `/api/ai/prediction` | Request a connectivity prediction. |
+| GET | `/api/ai/anomaly` | Analyse the latest eligible record for anomalies. |
+| GET | `/api/ai/analyze` | Request combined AI prediction and anomaly analysis. |
+| GET | `/api/predict/forecast` | Return metric forecasts; accepts optional comma-separated horizons such as `1h,6h,24h`. |
+
+For request schemas and interactive endpoint testing, open `/docs` while the local backend is running.
+
+`/api/health/live` returns `200 {"status":"alive"}` while the API process is running. `/api/health/ready` returns `200` when the existing SQLite history database is usable and `503` when it is not. Its response contains `checks.database` and `optional.ai_models`. AI model availability is reported but does not change the status code. Neither endpoint runs network tests or model training.
+
+`GET /api/dns-check` reports whether the backend server can resolve a fixed public hostname and the lookup duration when available. The dashboard shows success, timeout, and resolver failure states alongside the network measurements. This diagnostic describes the backend host's resolver; it does not test the browser device's DNS settings.
+
+`GET /api/network-protocols` reports a top-level `connected` flag and independent `ipv4` and `ipv6` results for the backend server's outbound network. Each protocol has a `status` of `available`, `unavailable`, or `unsupported`. Unavailable results use a safe `reason` such as `dns_failure`, `timeout`, or `connection_failure`. The check uses a fixed hostname and HTTPS port. This is a reachability probe for the backend host; it does not verify every destination or measure the browser device's ISP route.
+
+`POST /api/network-test` validates its input and returns `422` with details for invalid requests:
+
+- At least one measurement (`download_mbps`, `upload_mbps`, `ping_ms`, `jitter_ms`, `packet_loss`, `connectivity_score`) is required. Any unavailable measurement may be `null`.
+- Speeds, ping, and jitter must not be negative. `packet_loss` and `connectivity_score` must be between 0 and 100.
+- `NaN`, `Infinity`, and boolean values are rejected.
+- `timestamp` must be an ISO 8601 date-time. If omitted, the current server time is used.
+- `latitude` (-90 to 90) and `longitude` (-180 to 180) must be provided together.
+- `network_type` is limited to 50 characters.
+
+**Timestamps:** Records are stored in one canonical UTC form, the format of JavaScript's `toISOString()` (for example `2026-11-02T04:30:00.000Z`). A timestamp with an offset such as `+05:30` is converted to the same instant in UTC. A timestamp without `Z` or an offset is read as the server's local time, which is how older versions of the backend stored records.
+
+`GET /api/network-history` returns timestamps in the same UTC form, filters `range`, `start_date` and `end_date` by UTC instant (dates are UTC calendar days), and orders records by UTC instant, then by `id`. Existing records are never rewritten. A stored value that is not a valid date-time is still returned as stored, after all other records, but is left out of time filters and AI training data. The logic lives in `backend/timestamps.py`.
+
+> ⚠️ **Caution:** The history deletion endpoints can permanently remove saved network history. Use them only when you intentionally want to clear all records or selected records.
+
+## 🤖 AI Components
+
+## 🩺 Diagnostic Profiles
+
+Choose how deep a network test goes. The profile definitions live in one validated config (`backend/diagnostic_profiles.py`) and are served to the frontend by `GET /api/diagnostic-profiles`, so the frontend and backend always agree on which measurements run.
+
+For request schemas and interactive endpoint testing, open `/docs` while the local backend is running.
+
 
 ### Diagnostic profiles and measurement behaviour
 
