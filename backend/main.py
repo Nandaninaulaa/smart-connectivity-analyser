@@ -416,27 +416,23 @@ def get_connection():
 
 
 def get_retention_cutoff():
-    """Return the ISO 8601 UTC cutoff for the configured retention window, or None.
+    """Return the configured UTC retention cutoff, or None when unconfigured.
 
-    ``GET /api/network-history`` already applies this filter on reads so that
-    expired rows are hidden even before bounded background deletion completes.
-    ``get_retention_cutoff()`` lets AI and forecast endpoints apply the same
-    filter, ensuring expired records do not reach the models (issue #126).
+    A missing settings row or NULL retention_days means retention is disabled.
+    Database/settings read failures must propagate so callers never silently
+    fall back to unfiltered history (issue #126).
     """
-    try:
-        with history_database(HISTORY_READ_ERROR) as connection:
-            row = connection.execute(
-                "SELECT retention_days FROM network_history_settings WHERE id = 1"
-            ).fetchone()
-        if row is None or row["retention_days"] is None:
-            return None
-        return to_canonical_utc(
-            (datetime.now(timezone.utc) - timedelta(days=int(row["retention_days"]))).isoformat()
-        )
-    except Exception:
-        # If the settings table is unavailable, do not block AI queries.
-        logger.warning("Could not read retention_days; AI endpoints will use all records.")
+    with history_database(HISTORY_RETENTION_READ_ERROR) as connection:
+        row = connection.execute(
+            "SELECT retention_days FROM network_history_settings WHERE id = 1"
+        ).fetchone()
+
+    if row is None or row["retention_days"] is None:
         return None
+
+    return to_canonical_utc(
+        (datetime.now(timezone.utc) - timedelta(days=int(row["retention_days"]))).isoformat()
+    )
 
 
 logger = logging.getLogger(__name__)
