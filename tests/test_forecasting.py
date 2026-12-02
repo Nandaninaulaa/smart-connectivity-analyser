@@ -409,3 +409,22 @@ def test_final_predictor_applies_retention_during_training_and_prediction(tmp_pa
     assert predictor._load_complete_data(retention_cutoff=None).shape == (
         11, len(FEATURES)
     )
+
+
+def test_get_retention_cutoff_propagates_settings_read_failure(monkeypatch):
+    """A settings read failure must not disable retention with an unfiltered fallback."""
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+
+    @contextmanager
+    def broken_history_database(error_message):
+        raise HTTPException(status_code=500, detail=error_message)
+        yield  # noqa: unreachable
+
+    monkeypatch.setattr(main, "history_database", broken_history_database)
+
+    with pytest.raises(HTTPException) as exc_info:
+        main.get_retention_cutoff()
+
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == main.HISTORY_RETENTION_READ_ERROR
