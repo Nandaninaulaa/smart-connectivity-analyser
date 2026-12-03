@@ -436,6 +436,26 @@ def get_connection():
     return connection
 
 
+def get_retention_cutoff():
+    """Return the configured UTC retention cutoff, or None when unconfigured.
+
+    A missing settings row or NULL retention_days means retention is disabled.
+    Database/settings read failures must propagate so callers never silently
+    fall back to unfiltered history (issue #126).
+    """
+    with history_database(HISTORY_RETENTION_READ_ERROR) as connection:
+        row = connection.execute(
+            "SELECT retention_days FROM network_history_settings WHERE id = 1"
+        ).fetchone()
+
+    if row is None or row["retention_days"] is None:
+        return None
+
+    return to_canonical_utc(
+        (datetime.now(timezone.utc) - timedelta(days=int(row["retention_days"]))).isoformat()
+    )
+
+
 logger = logging.getLogger(__name__)
 
 HISTORY_READ_ERROR = "Could not load network history. Please try again later."
@@ -2116,7 +2136,8 @@ def delete_selected_network_history(payload: DeleteSelectedHistoryRequest):
 
 @app.get("/api/ai/status")
 def ai_status():
-    data = load_network_data() if AI_IMPORT_ERROR is None else []
+    cutoff = get_retention_cutoff()
+    data = load_network_data(retention_cutoff=cutoff) if AI_IMPORT_ERROR is None else []
 
     return {
         "success": AI_MODELS_READY,
@@ -2259,7 +2280,7 @@ def ai_anomaly():
             detail=AI_MODELS_MESSAGE,
         )
 
-    data = load_network_data()
+    data = load_network_data(retention_cutoff=get_retention_cutoff())
 
     if not data:
         raise HTTPException(
@@ -2401,38 +2422,50 @@ def predict_forecast(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
-    try:
-        connection = get_connection()
-    except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to connect to database: {exc}",
-        )
+    cutoff = get_retention_cutoff()
 
     try:
-        cursor = connection.cursor()
-        cursor.execute(
-            """
-            SELECT
-                timestamp,
-                download_mbps,
-                upload_mbps,
-                ping_ms,
-                jitter_ms,
-                packet_loss,
-                connectivity_score
-            FROM network_tests
-            """
-            + HISTORY_ORDER_BY
-        )
-        records = [dict(row) for row in cursor.fetchall()]
+        with history_database(HISTORY_READ_ERROR) as connection:
+            if cutoff is not None:
+                cursor = connection.execute(
+                    """
+                    SELECT
+                        timestamp,
+                        download_mbps,
+                        upload_mbps,
+                        ping_ms,
+                        jitter_ms,
+                        packet_loss,
+                        connectivity_score
+                    FROM network_tests
+                    WHERE (canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)
+                    """
+                    + HISTORY_ORDER_BY,
+                    (cutoff,),
+                )
+            else:
+                cursor = connection.execute(
+                    """
+                    SELECT
+                        timestamp,
+                        download_mbps,
+                        upload_mbps,
+                        ping_ms,
+                        jitter_ms,
+                        packet_loss,
+                        connectivity_score
+                    FROM network_tests
+                    """
+                    + HISTORY_ORDER_BY
+                )
+            records = [dict(row) for row in cursor.fetchall()]
+    except HTTPException:
+        raise
     except sqlite3.Error as exc:
         raise HTTPException(
             status_code=500,
             detail=f"Database query error: {exc}",
         )
-    finally:
-        connection.close()
 
     return generate_connectivity_forecast(records, horizons=parsed_horizons)
 

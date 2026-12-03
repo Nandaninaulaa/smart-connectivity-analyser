@@ -18,6 +18,7 @@ import sqlite3
 import json
 import math
 import shutil
+from datetime import datetime, timedelta, timezone
 
 import torch
 import torch.nn as nn
@@ -69,39 +70,94 @@ SEQUENCE_LENGTH = 8
 
 MIN_TRAINING_RECORDS = 50
 
+_USE_CONFIGURED_RETENTION = object()
+
 
 # ============================================================
 # DATABASE
 # ============================================================
 
-def load_network_data():
-    """
-    Load real network measurements from SQLite.
+def _get_retention_cutoff():
+    """Return the configured retention cutoff, or None when not configured."""
+    if not DB_PATH.exists():
+        return None
+
+    connection = sqlite3.connect(DB_PATH)
+    connection.row_factory = sqlite3.Row
+    try:
+        try:
+            row = connection.execute(
+                "SELECT retention_days FROM network_history_settings WHERE id = 1"
+            ).fetchone()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return None
+            raise
+        if row is None or row["retention_days"] is None:
+            return None
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            days=int(row["retention_days"])
+        )
+        return to_canonical_utc(cutoff.isoformat())
+    finally:
+        connection.close()
+
+
+def load_network_data(retention_cutoff=_USE_CONFIGURED_RETENTION):
+    """Load real network measurements from SQLite.
+
+    When ``retention_cutoff`` is an ISO 8601 UTC string, records whose
+    canonical UTC timestamp is earlier than the cutoff are excluded.  This
+    mirrors the read-side filter in ``GET /api/network-history`` so that
+    expired records do not reach the AI models even before background
+    deletion completes (issue #126).
     """
 
     if not DB_PATH.exists():
         return []
 
-    connection = sqlite3.connect(DB_PATH)
+    if retention_cutoff is _USE_CONFIGURED_RETENTION:
+        retention_cutoff = _get_retention_cutoff()
 
+    connection = sqlite3.connect(DB_PATH)
     connection.row_factory = sqlite3.Row
 
-    try:
+    # Register canonical_utc so the retention filter can use it.
+    connection.create_function("canonical_utc", 1, to_canonical_utc, deterministic=True)
 
-        rows = connection.execute(
-            """
-            SELECT
-                id,
-                timestamp,
-                download_mbps,
-                upload_mbps,
-                ping_ms,
-                jitter_ms,
-                packet_loss,
-                connectivity_score
-            FROM network_tests
-            """
-        ).fetchall()
+    try:
+        if retention_cutoff is not None:
+            rows = connection.execute(
+                """
+                SELECT
+                    id,
+                    timestamp,
+                    download_mbps,
+                    upload_mbps,
+                    ping_ms,
+                    jitter_ms,
+                    packet_loss,
+                    connectivity_score
+                FROM network_tests
+                WHERE (canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)
+                """,
+                (retention_cutoff,),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT
+                    id,
+                    timestamp,
+                    download_mbps,
+                    upload_mbps,
+                    ping_ms,
+                    jitter_ms,
+                    packet_loss,
+                    connectivity_score
+                FROM network_tests
+                """
+            ).fetchall()
 
         # Order by real UTC instant, then id (issue #39). Stored values
         # may use different formats, so text order is not chronological.

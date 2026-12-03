@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -78,6 +79,8 @@ SEQUENCE_LENGTH = 8
 # How many times a refresh retrains when the eligible data changes while
 # a candidate model is being trained.
 MAX_REFRESH_ATTEMPTS = 3
+
+_USE_CONFIGURED_RETENTION = object()
 
 
 def training_data_version(data):
@@ -122,18 +125,63 @@ class FinalConnectivityPredictor:
             and self.latest_data_version != self.data_version
         )
 
-    def _load_complete_data(self):
+    def _get_retention_cutoff(self):
+        """Read the retention policy associated with this predictor database."""
         connection = sqlite3.connect(self.db_path or DB_PATH)
         connection.row_factory = sqlite3.Row
+        try:
+            try:
+                row = connection.execute(
+                    "SELECT retention_days FROM network_history_settings WHERE id = 1"
+                ).fetchone()
+            except sqlite3.OperationalError as error:
+                if "no such table" in str(error).lower():
+                    return None
+                raise
+            if row is None or row["retention_days"] is None:
+                return None
+            cutoff = datetime.now(timezone.utc) - timedelta(
+                days=int(row["retention_days"])
+            )
+            return to_canonical_utc(cutoff.isoformat())
+        finally:
+            connection.close()
+
+    def _load_complete_data(self, retention_cutoff=_USE_CONFIGURED_RETENTION):
+        """Load all eligible training rows from the database.
+
+        When ``retention_cutoff`` is an ISO 8601 UTC string, records whose
+        canonical UTC timestamp is earlier than the cutoff are excluded so
+        that expired rows do not influence the model even before background
+        deletion completes (issue #126).
+        """
+        if retention_cutoff is _USE_CONFIGURED_RETENTION:
+            retention_cutoff = self._get_retention_cutoff()
+
+        connection = sqlite3.connect(self.db_path or DB_PATH)
+        connection.row_factory = sqlite3.Row
+        # Register canonical_utc so the retention filter can be applied
+        # inside SQLite rather than in Python after the fact.
+        connection.create_function("canonical_utc", 1, to_canonical_utc, deterministic=True)
 
         try:
             try:
-                rows = connection.execute(
-                    f"""
-                    SELECT id, timestamp, {", ".join(FEATURES)}
-                    FROM network_tests
-                    """
-                ).fetchall()
+                if retention_cutoff is not None:
+                    rows = connection.execute(
+                        f"""
+                        SELECT id, timestamp, {", ".join(FEATURES)}
+                        FROM network_tests
+                        WHERE (canonical_utc(timestamp) IS NULL OR canonical_utc(timestamp) >= ?)
+                        """,
+                        (retention_cutoff,),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        f"""
+                        SELECT id, timestamp, {", ".join(FEATURES)}
+                        FROM network_tests
+                        """
+                    ).fetchall()
 
             except sqlite3.OperationalError as error:
                 if (

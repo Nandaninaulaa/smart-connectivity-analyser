@@ -445,7 +445,12 @@ def spy_on_publish_check(predictor, on_check):
             on_check()
         return version
 
-    FitCounter(predictor, during=lambda _call: state.update(armed=True))
+    FitCounter(
+        predictor,
+        during=lambda call_number: state.update(armed=True)
+        if call_number == 1
+        else None,
+    )
     return spy
 
 
