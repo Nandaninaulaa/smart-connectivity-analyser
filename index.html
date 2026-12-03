@@ -329,6 +329,7 @@
       }
     }
   </style>
+  <link rel="stylesheet" href="css/layout.css">
 </head>
 
 <body class="font-sans antialiased">
@@ -514,7 +515,7 @@
   <!-- NETWORK HISTORY -->
   <section id="history" class="history-card glass-card p-5 md:p-6 space-y-4" aria-labelledby="historyHeading">
 
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/60 pb-3">
+    <div class="history-toolbar flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/60 pb-3">
 
       <div>
         <h2 id="historyHeading" class="text-lg font-bold">Network History</h2>
@@ -552,7 +553,9 @@
           Export JSON
         </button>
       </div>
-      <div
+    </div>
+
+    <div
     class="history-filters"
     role="group"
     aria-label="Filter network history"
@@ -630,7 +633,6 @@
     Network history is temporarily unavailable. Check the backend connection and try again.
 </p>
 
-    </div>
 
     <div class="chart-container" id="historyChartContainer">
       <canvas id="networkChart" role="img" aria-label="Network history chart. No network history is available yet.">
