@@ -364,6 +364,29 @@ test("a run with no measurements at all is a failure and restores the previous m
 });
 
 
+test("genuinely unavailable measurements show an explanatory note instead of valid-looking values", async () => {
+    await runSuccessfulTest({
+        download_mbps: 52.3,
+        upload_mbps: null,
+        ping_ms: null,
+        jitter_ms: null,
+        packet_loss: null,
+    });
+
+    assert.equal(el("download").textContent, "52.3");
+    assert.equal(el("upload").textContent, "Unavailable");
+    assert.equal(el("ping").textContent, "Unavailable");
+    assert.equal(el("jitter").textContent, "Unavailable");
+    assert.equal(el("packetLoss").textContent, "Unavailable");
+    assert.equal(el("metricsUnavailableNote").hidden, false);
+    assert.match(el("metricsUnavailableNote").textContent, /Could not measure/);
+    assert.match(el("metricsUnavailableNote").textContent, /not a value of 0/i);
+    assert.notEqual(el("upload").textContent, "0.0");
+    assert.notEqual(el("ping").textContent, "0.0");
+    assert.notEqual(el("jitter").textContent, "0.0");
+    assert.notEqual(el("packetLoss").textContent, "0.0");
+});
+
 test("a failed diagnostic request restores previous metrics and clears the error/loading state", async () => {
     await runSuccessfulTest(FIRST_METRICS);
 
