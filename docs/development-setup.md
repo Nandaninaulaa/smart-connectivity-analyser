@@ -105,6 +105,28 @@ Leave the backend terminal running while using the dashboard. Stop it with `Ctrl
 
 The frontend can also be served separately during UI development (for example, with VS Code Live Server). Do not open `index.html` directly with a `file://` URL. The frontend's default API base is `http://127.0.0.1:8000/api`; if you use a different backend address, configure `window.API_BASE` before `js/script.js` loads.
 
+### Allow a separate frontend origin (CORS)
+
+By default, the backend allows the dashboard origins `http://127.0.0.1:8000` and `http://localhost:8000`. If you serve the frontend from a separate development server, add that server's exact origin to the `CORS_ALLOWED_ORIGINS` environment variable. For example, VS Code Live Server commonly uses `http://127.0.0.1:5500`; use the origin shown in your browser's address bar (scheme, host, and port), without a path or trailing slash.
+
+Set the variable in the same terminal session from which you start the backend:
+
+**Windows (PowerShell)**
+
+```powershell
+$env:CORS_ALLOWED_ORIGINS = "http://127.0.0.1:5500"
+.\\.venv\\Scripts\\python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+**macOS / Linux**
+
+```bash
+export CORS_ALLOWED_ORIGINS="http://127.0.0.1:5500"
+python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+To allow more than one additional frontend origin, provide a comma-separated list, for example `http://127.0.0.1:5500,http://localhost:5500`. The backend combines these with its two default origins. **Restart the backend after setting or changing this variable**; CORS settings are read when the application starts. If the backend is already running, stop it with `Ctrl+C` and launch it again from the terminal where the variable is set.
+
 ## 5. Verify the setup
 
 1. Confirm that `http://127.0.0.1:8000/api/health` returns a successful response.
