@@ -112,6 +112,7 @@ function el(id) {
     "downtime",
     "sessionTime",
     "recommendation",
+    "metricsUnavailableNote",
 ].forEach(el);
 
 // Require AFTER the stub registry exists but BEFORE global.document is
@@ -152,7 +153,7 @@ const SECOND_METRICS = {
 };
 
 const fetchCalls = [];
-let backendBehaviour = "metrics"; // "metrics" | "pending" | "empty"
+let backendBehaviour = "metrics"; // "metrics" | "pending" | "empty" | "failure"
 let backendMetrics = { ...FIRST_METRICS };
 let backendDeferred = null;
 
@@ -177,6 +178,14 @@ global.fetch = async (url) => {
 
         if (backendBehaviour === "empty") {
             return { ok: true, json: async () => ({}) };
+        }
+
+        if (backendBehaviour === "failure") {
+            return {
+                ok: false,
+                status: 400,
+                json: async () => ({ detail: "Diagnostic request rejected." }),
+            };
         }
 
         return { ok: true, json: async () => ({ ...backendMetrics }) };
@@ -350,6 +359,25 @@ test("a run with no measurements at all is a failure and restores the previous m
     assert.equal(el("download").textContent, "85.4");
     assert.equal(el("upload").textContent, "42.1");
     assert.equal(api.getCurrentNetworkData().download, 85.4);
+    assert.equal(el("startTest").getAttribute("aria-busy"), "false");
+    assert.equal(el("startTestLabel").textContent, "Start Test");
+});
+
+
+test("a failed diagnostic request restores previous metrics and clears the error/loading state", async () => {
+    await runSuccessfulTest(FIRST_METRICS);
+
+    backendBehaviour = "failure";
+    await api.startNetworkTest();
+
+    assert.match(el("testMessage").textContent, /Network test failed/i);
+    assert.equal(el("download").textContent, "85.4");
+    assert.equal(el("upload").textContent, "42.1");
+    assert.equal(el("ping").textContent, "14.5");
+    assert.equal(el("jitter").textContent, "1.8");
+    assert.equal(el("packetLoss").textContent, "0.0");
+    assert.equal(api.getCurrentNetworkData().download, 85.4);
+    assert.equal(el("metricsUnavailableNote").hidden, true);
     assert.equal(el("startTest").getAttribute("aria-busy"), "false");
     assert.equal(el("startTestLabel").textContent, "Start Test");
 });
