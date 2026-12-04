@@ -5,6 +5,7 @@ A browser-based dashboard and FastAPI service for measuring internet connectivit
 - **Live application:** https://smart-connectivity-analyser.onrender.com/
 - **Source repository:** https://github.com/saurabhwagh01/smart-connectivity-analyser
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Cross-platform development setup and troubleshooting:** [docs/development-setup.md](docs/development-setup.md)
 - **Diagnostic progress contract:** [docs/diagnostic-progress.md](docs/diagnostic-progress.md)
 - **Diagnostic JSON export notes:** [docs/diagnostic-json-export.md](docs/diagnostic-json-export.md)
 - **Model benchmark notes:** [docs/model-benchmark.md](docs/model-benchmark.md)
@@ -139,6 +140,8 @@ The SQLite database (network_history.db) is created in the project root when the
 PyTorch wheels vary by operating system, architecture, and Python version. If installation fails, use a Python environment supported by the pinned PyTorch release and consult the official PyTorch installation instructions.
 
 ## Run locally
+
+For complete Windows, macOS, and Linux commands—including Python 3.13 setup, dependency installation, backend startup, and troubleshooting—see the [cross-platform development setup guide](docs/development-setup.md).
 
 ### 1. Clone the repository
 
