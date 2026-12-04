@@ -26,24 +26,9 @@ Beginners can start with documentation improvements, small bug fixes, or clearly
 
 ## 3. Setting Up the Project Locally
 
-Before contributing, follow the prerequisites and installation instructions in the [README.md — Getting Started](README.md#run-locally) section.
+Follow the dedicated [cross-platform development setup guide](docs/development-setup.md) for verified Windows, macOS, and Linux instructions. It documents the Python 3.13 prerequisite, virtual-environment creation, runtime and development dependency installation, FastAPI startup, frontend access, and troubleshooting for ports, permissions, and missing dependencies.
 
-The README provides instructions for:
-
-- Required software and prerequisites.
-- Cloning the repository.
-- Creating and activating a Python virtual environment.
-- Installing project dependencies.
-- Starting the FastAPI backend.
-- Opening the frontend and connecting it to the local API.
-
-For development and testing dependencies, run:
-
-```bash
-python -m pip install -r requirements-dev.txt
-```
-
-Refer to the README's testing instructions for Python, JavaScript, and Playwright test commands.
+For a quick reference, the application is served by the FastAPI backend at `http://127.0.0.1:8000/`; the interactive API documentation is available at `http://127.0.0.1:8000/docs`. Keep the backend running while using the dashboard.
 
 ## 4. Finding and Claiming Issues
 
