@@ -115,7 +115,7 @@ Set the variable in the same terminal session from which you start the backend:
 
 ```powershell
 $env:CORS_ALLOWED_ORIGINS = "http://127.0.0.1:5500"
-.\\.venv\\Scripts\\python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 **macOS / Linux**
