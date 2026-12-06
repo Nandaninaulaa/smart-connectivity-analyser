@@ -39,6 +39,7 @@ import asyncio
 import sqlite3
 from contextlib import closing, contextmanager
 import json
+import hmac
 import logging
 import math
 import ipaddress
@@ -276,6 +277,44 @@ ai_anomaly_threshold_info = {
 # Serialize recalibration requests so two dashboard clicks cannot publish
 # competing artifact sets at the same time.
 ANOMALY_CALIBRATION_LOCK = asyncio.Lock()
+
+# Recalibration is an administrative operation: configure a strong secret in
+# ANOMALY_CALIBRATION_TOKEN and keep it out of the public frontend bundle.
+ANOMALY_CALIBRATION_WINDOW_SECONDS = 15 * 60
+ANOMALY_CALIBRATION_MAX_REQUESTS = 1
+_anomaly_calibration_requests = {}
+
+
+def authorize_anomaly_calibration(request):
+    expected_token = os.getenv("ANOMALY_CALIBRATION_TOKEN", "")
+    supplied_token = request.headers.get("X-Anomaly-Calibration-Token", "")
+    if not expected_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Anomaly recalibration is disabled until an administrator configures ANOMALY_CALIBRATION_TOKEN.",
+        )
+    if not supplied_token or not hmac.compare_digest(supplied_token, expected_token):
+        raise HTTPException(status_code=401, detail="A valid recalibration token is required.")
+
+    client_host = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    recent = [
+        timestamp
+        for timestamp in _anomaly_calibration_requests.get(client_host, [])
+        if now - timestamp < ANOMALY_CALIBRATION_WINDOW_SECONDS
+    ]
+    if len(recent) >= ANOMALY_CALIBRATION_MAX_REQUESTS:
+        retry_after = max(
+            1,
+            int(ANOMALY_CALIBRATION_WINDOW_SECONDS - (now - recent[0])),
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Recalibration is rate limited. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    recent.append(now)
+    _anomaly_calibration_requests[client_host] = recent
 
 
 def legacy_training_threshold(errors):
@@ -2181,11 +2220,13 @@ def ai_status():
 
 
 @app.post("/api/ai/anomaly/calibrate")
-async def recalibrate_anomaly_threshold():
+async def recalibrate_anomaly_threshold(request: Request):
     """Train and publish a fresh, versioned anomaly model/calibration set."""
     global AI_MODELS_READY
     global AI_MODELS_MESSAGE
     global ai_anomaly_threshold_info
+
+    authorize_anomaly_calibration(request)
 
     if torch is None or calibrate_anomaly_model is None or CalibrationConfig is None:
         raise HTTPException(
