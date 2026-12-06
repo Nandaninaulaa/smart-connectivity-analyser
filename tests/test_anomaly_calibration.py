@@ -1059,8 +1059,6 @@ def test_recalibration_api_publishes_and_returns_calibration_report(
 
     monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "test-calibration-token")
     monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
-    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "test-calibration-token")
-    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
     monkeypatch.setattr(main, "AI_MODELS_READY", True)
     monkeypatch.setattr(main, "ai_anomaly_model", object())
     monkeypatch.setattr(main, "ai_scaler", {"mean": [], "scale": []})
@@ -1088,6 +1086,8 @@ def test_recalibration_api_publishes_and_returns_calibration_report(
 def test_recalibration_api_returns_422_when_history_is_insufficient(
     client, records, monkeypatch
 ):
+    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "test-calibration-token")
+    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
     monkeypatch.setattr(main, "AI_MODELS_READY", True)
     monkeypatch.setattr(main, "ai_anomaly_model", object())
     monkeypatch.setattr(main, "ai_scaler", {"mean": [], "scale": []})
