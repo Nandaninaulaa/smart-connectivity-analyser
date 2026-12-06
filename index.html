@@ -895,6 +895,11 @@
         <p id="anomalyCalibrationStatus" class="text-xs text-slate-600" role="status" aria-live="polite">
           Loading anomaly threshold calibration status…
         </p>
+        <label for="anomalyCalibrationToken" class="block text-xs text-slate-600">Administrator token</label>
+        <input id="anomalyCalibrationToken" type="password" autocomplete="off"
+          class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          placeholder="Enter server-configured token"
+          aria-describedby="anomalyCalibrationStatus">
         <button id="recalibrateAnomalyThreshold" type="button" class="control-btn" aria-describedby="anomalyCalibrationStatus">
           Recalibrate anomaly threshold
         </button>
