@@ -55,6 +55,8 @@ test("recalibrateAnomalyThreshold posts to the API and refreshes published statu
   const button = makeElement();
   button.textContent = "Recalibrate anomaly threshold";
   const status = makeElement();
+  const token = makeElement();
+  token.value = "test-admin-token";
   const previousFetch = global.fetch;
   const calls = [];
 
@@ -89,12 +91,14 @@ test("recalibrateAnomalyThreshold posts to the API and refreshes published statu
   try {
     await withDocument({
       recalibrateAnomalyThreshold: button,
-      anomalyCalibrationStatus: status
+      anomalyCalibrationStatus: status,
+      anomalyCalibrationToken: token
     }, async () => {
       const result = await recalibrateAnomalyThreshold();
       assert.equal(result.success, true);
       assert.equal(calls.length, 2);
       assert.equal(calls[0].options.method, "POST");
+      assert.equal(calls[0].options.headers["X-Anomaly-Calibration-Token"], "test-admin-token");
       assert.match(calls[0].url, /\/ai\/anomaly\/calibrate$/);
       assert.equal(calls[0].disabledDuringRequest, true);
       assert.match(calls[1].url, /\/ai\/status$/);
@@ -112,6 +116,8 @@ test("recalibrateAnomalyThreshold restores the control after an API error", asyn
   const button = makeElement();
   button.textContent = "Recalibrate anomaly threshold";
   const status = makeElement();
+  const token = makeElement();
+  token.value = "test-admin-token";
   const previousFetch = global.fetch;
   global.fetch = async () => ({
     ok: false,
@@ -121,7 +127,8 @@ test("recalibrateAnomalyThreshold restores the control after an API error", asyn
   try {
     await withDocument({
       recalibrateAnomalyThreshold: button,
-      anomalyCalibrationStatus: status
+      anomalyCalibrationStatus: status,
+      anomalyCalibrationToken: token
     }, async () => {
       const result = await recalibrateAnomalyThreshold();
       assert.equal(result, null);
