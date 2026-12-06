@@ -18,9 +18,9 @@ test("dashboard sections default to full-width placement with responsive card sp
 });
 
 test("network history export actions are grouped in an accessible dropdown", () => {
-  assert.match(html, /<details class="export-dropdown">[\\s\\S]*?<summary[^>]*>[\\s\\S]*?Export[\\s\\S]*?<\\/summary>/);
-  assert.match(html, /id="exportCSV"[^>]*>[\\s\\S]*?Export as CSV[\\s\\S]*?<\\/button>/);
-  assert.match(html, /id="exportJSON"[^>]*>[\\s\\S]*?Export as JSON[\\s\\S]*?<\\/button>/);
+  assert.match(html, /<details class="export-dropdown">[\s\S]*?<summary[^>]*>[\s\S]*?Export[\s\S]*?<\/summary>/);
+  assert.match(html, /id="exportCSV"[^>]*>[\s\S]*?Export as CSV[\s\S]*?<\/button>/);
+  assert.match(html, /id="exportJSON"[^>]*>[\s\S]*?Export as JSON[\s\S]*?<\/button>/);
   assert.match(html, /role="group" aria-label="Choose export format"/);
   assert.match(html, /class="history-toolbar flex/);
   assert.match(html, /class="export-dropdown-menu"/);
