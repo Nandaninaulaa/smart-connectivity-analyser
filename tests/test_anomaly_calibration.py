@@ -1138,17 +1138,12 @@ def test_recalibration_api_requires_admin_token(client, monkeypatch):
 def test_recalibration_api_is_rate_limited_per_client(client, monkeypatch):
     monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "expected-secret")
     monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
-    request = client.build_request(
-        "POST",
-        "/api/ai/anomaly/calibrate",
-        headers={"X-Anomaly-Calibration-Token": "expected-secret"},
-    )
-    main.authorize_anomaly_calibration(request)
+    monkeypatch.setattr(main, "AI_MODELS_READY", False)
+    headers = {"X-Anomaly-Calibration-Token": "expected-secret"}
 
-    response = client.post(
-        "/api/ai/anomaly/calibrate",
-        headers={"X-Anomaly-Calibration-Token": "expected-secret"},
-    )
+    first = client.post("/api/ai/anomaly/calibrate", headers=headers)
+    second = client.post("/api/ai/anomaly/calibrate", headers=headers)
 
-    assert response.status_code == 429
-    assert int(response.headers["Retry-After"]) > 0
+    assert first.status_code == 503
+    assert second.status_code == 429
+    assert int(second.headers["Retry-After"]) > 0
