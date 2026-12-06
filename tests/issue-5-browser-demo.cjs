@@ -422,6 +422,7 @@ async function openScenario(browser, scenario, viewport = { width: 1440, height:
       document.querySelectorAll("#historyRecordsList input[data-history-id]").length === 0 &&
       document.querySelector("#historyRecordsList").textContent.includes("No records")
     );
+    await managed.locator(".export-dropdown > summary").click();
     await managed.locator("#exportCSV").click();
     assert.match(
       await managed.locator("#toast-message").innerText(),
