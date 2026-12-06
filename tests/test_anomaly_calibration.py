@@ -1057,6 +1057,10 @@ def test_recalibration_api_publishes_and_returns_calibration_report(
         }
         return True, "reloaded"
 
+    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "test-calibration-token")
+    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
+    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "test-calibration-token")
+    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
     monkeypatch.setattr(main, "AI_MODELS_READY", True)
     monkeypatch.setattr(main, "ai_anomaly_model", object())
     monkeypatch.setattr(main, "ai_scaler", {"mean": [], "scale": []})
@@ -1064,7 +1068,10 @@ def test_recalibration_api_publishes_and_returns_calibration_report(
     monkeypatch.setattr(main, "calibrate_anomaly_model", fake_calibrate)
     monkeypatch.setattr(main, "load_ai_models", fake_reload)
 
-    response = client.post("/api/ai/anomaly/calibrate")
+    response = client.post(
+        "/api/ai/anomaly/calibrate",
+        headers={"X-Anomaly-Calibration-Token": "test-calibration-token"},
+    )
 
     assert response.status_code == 200
     payload = response.json()
@@ -1094,17 +1101,54 @@ def test_recalibration_api_returns_422_when_history_is_insufficient(
         },
     )
 
-    response = client.post("/api/ai/anomaly/calibrate")
+    response = client.post(
+        "/api/ai/anomaly/calibrate",
+        headers={"X-Anomaly-Calibration-Token": "test-calibration-token"},
+    )
 
     assert response.status_code == 422
     assert "Insufficient data" in response.json()["detail"]
 
 
 def test_recalibration_api_rejects_unavailable_model(client, monkeypatch):
+    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "test-calibration-token")
+    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
     monkeypatch.setattr(main, "AI_MODELS_READY", False)
     monkeypatch.setattr(main, "ai_anomaly_model", None)
     monkeypatch.setattr(main, "ai_scaler", None)
 
-    response = client.post("/api/ai/anomaly/calibrate")
+    response = client.post(
+        "/api/ai/anomaly/calibrate",
+        headers={"X-Anomaly-Calibration-Token": "test-calibration-token"},
+    )
 
     assert response.status_code == 503
+
+
+
+def test_recalibration_api_requires_admin_token(client, monkeypatch):
+    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "expected-secret")
+    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
+
+    response = client.post("/api/ai/anomaly/calibrate")
+
+    assert response.status_code == 401
+
+
+def test_recalibration_api_is_rate_limited_per_client(client, monkeypatch):
+    monkeypatch.setenv("ANOMALY_CALIBRATION_TOKEN", "expected-secret")
+    monkeypatch.setattr(main, "_anomaly_calibration_requests", {})
+    request = client.build_request(
+        "POST",
+        "/api/ai/anomaly/calibrate",
+        headers={"X-Anomaly-Calibration-Token": "expected-secret"},
+    )
+    main.authorize_anomaly_calibration(request)
+
+    response = client.post(
+        "/api/ai/anomaly/calibrate",
+        headers={"X-Anomaly-Calibration-Token": "expected-secret"},
+    )
+
+    assert response.status_code == 429
+    assert int(response.headers["Retry-After"]) > 0
