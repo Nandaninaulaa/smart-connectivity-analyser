@@ -308,7 +308,7 @@ async function initializeApplication() {
     updateDashboard();
     updateApplicationReadiness();
     updateAIAnalysis();
-    await loadAIStatus();
+    void loadAIStatus();
     updateAISectionsFromBackend();
     loadConnectivityForecast();
     updateNetworkRecommendation();
@@ -4554,9 +4554,16 @@ async function recalibrateAnomalyThreshold() {
     setText("anomalyCalibrationStatus", "Recalibration is running. Training and publishing the new artifact set may take a few minutes.");
 
     try {
+        const token = $("anomalyCalibrationToken")?.value?.trim();
+        if (!token) {
+            throw new Error("Enter the administrator recalibration token first.");
+        }
         const response = await fetch(`${API_BASE}/ai/anomaly/calibrate`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                "X-Anomaly-Calibration-Token": token
+            },
             cache: "no-store"
         });
         const payload = await response.json().catch(() => null);
